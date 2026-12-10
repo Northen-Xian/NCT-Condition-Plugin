@@ -12,13 +12,12 @@ merge_primary_measures.py
     4. 用 " | " 重新拼接，截断到 1500 字符。
 
 用法：
-    E:\\Anaconda3\\envs\\data_analysis\\python.exe -X utf8 ^
-        trial_bert\\merge_primary_measures.py
+    python -X utf8 examples/merge_primary_measures.py --input input.xlsx
 
 默认：
-    输入  trial_bert\\师姐5000条测试.xlsx
-    输出  trial_bert\\师姐5000条测试_merged.xlsx
-          trial_bert\\师姐5000条测试_merged.csv
+    输入  input.xlsx
+    输出  output.xlsx
+          output.csv
 """
 
 import argparse
@@ -52,8 +51,8 @@ def merge_measures(row) -> str:
 
 def main():
     ap = argparse.ArgumentParser(description="合并 Primary_Measures1-3")
-    ap.add_argument("--input", default=str(BASE / "师姐1000条.xlsx"))
-    ap.add_argument("--out-prefix", default=str(BASE / "师姐1000条测试_merged"))
+    ap.add_argument("--input", default=str(BASE / "input.xlsx"))
+    ap.add_argument("--out-prefix", default=str(BASE / "output"))
     args = ap.parse_args()
 
     input_path = Path(args.input)
