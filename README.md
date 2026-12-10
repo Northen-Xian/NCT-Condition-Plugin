@@ -91,6 +91,7 @@ python scripts/fetch_model.py --url https://github.com/Northen-Xian/clinicaltria
 | 22 | C16 | 先天性、遗传性及新生儿疾病与异常 | 0.7090 | 84 |
 | 23 | C24 | 职业病 | 0.7059 | 7 |
 | 24 | C21 | 环境源疾病 | 0.5000 | 3 |
+
 我的推荐是把模型置信度低于0.8的，以及表格里F1低于0.9的全部扔给智能体校正一遍。
 
 
