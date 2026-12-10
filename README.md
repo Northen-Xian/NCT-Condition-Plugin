@@ -3,7 +3,7 @@
 DeepSeek Harness (DSH) 插件 + 微调好的 PubMedBERT/BiomedBERT 分类器：按 **NCT 号**查阅 ClinicalTrials.gov，
 辅助判断试验的 condition 属于 24 个 MeSH 疾病大类中的哪一类。
 
-三种用法，任选其一：
+三种用法：
 
 - **模型判断**：本地跑微调模型，给出类别、置信度、top3；
 - **智能体判断**：把试验的官方登记内容交给 DSH 智能体，由它读页面给结论；
@@ -43,8 +43,6 @@ python scripts/fetch_model.py --url https://github.com/Northen-Xian/clinicaltria
 脚本会把 `config.json / model.safetensors / tokenizer.json / tokenizer_config.json / label_map.json`
 解压到 `model/`。
 
-> 为什么不用 Git LFS：GitHub 普通文件上限 100 MB，LFS 免费额度是 1 GB 存储 + 1 GB/月流量，
-> 每次克隆都会消耗仓库所有者的带宽；418 MB 的权重公开分发会很快耗尽。Release 附件不占这个额度。
 
 ## 安装（DSH）
 
