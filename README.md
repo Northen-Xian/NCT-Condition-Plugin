@@ -117,7 +117,7 @@ config:
 - 模型引擎可 **导出结果 CSV**。
 
 样例名单见 `examples/sample_batch.csv`。
-这里解释一下`primary_outcomes_clean`，这个是罗老师原始数据里的"Primary_Measures1", "Primary_Measures2", "Primary_Measures3"这三列的聚合，你可以先把需要的变量全部复制到一个excel表里，然后在`examples`找到对应的处理脚本`merge_primary_measures.py`，让AI跑一下也行。
+这里解释一下`primary_outcomes_clean`，这个是原始数据里的"Primary_Measures1", "Primary_Measures2", "Primary_Measures3"这三列的聚合，你可以先把需要的变量全部复制到一个excel表里，然后在`examples`找到对应的处理脚本`merge_primary_measures.py`，让AI跑一下也行。
 或者拿脚本直接问AI，AI会明白的（）
 
 ## 隐私与密钥
