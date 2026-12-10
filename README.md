@@ -37,7 +37,7 @@ examples/   批量输入样例
 ```bash
 python scripts/fetch_model.py --zip model-v2.zip
 # 或直接给直链
-python scripts/fetch_model.py --url https://github.com/<you>/clinical-trial-lookup/releases/download/v2/model-v2.zip
+python scripts/fetch_model.py --url https://github.com/Northen-Xian/clinicaltrial-conditon-model_plugin/releases/download/v2/model-v2.zip
 ```
 
 脚本会把 `config.json / model.safetensors / tokenizer.json / tokenizer_config.json / label_map.json`
