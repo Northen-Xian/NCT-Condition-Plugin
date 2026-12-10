@@ -77,6 +77,8 @@ python scripts/fetch_model.py --url https://github.com/Northen-Xian/clinicaltria
 
 总体：macro-F1 = **0.8795**，weighted-F1 = **0.9295**。
 
+我的推荐是把模型置信度低于0.8的，以及表格里F1低于0.9的全部扔给智能体校正一遍。
+
 ## 安装（DSH）
 
 ### 1. 准备
