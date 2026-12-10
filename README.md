@@ -82,6 +82,8 @@ config:
 - 模型引擎可 **导出结果 CSV**。
 
 样例名单见 `examples/sample_batch.csv`。
+这里解释一下`primary_outcomes_clean`，这个是罗老师原始数据里的"Primary_Measures1", "Primary_Measures2", "Primary_Measures3"这三列的聚合，你可以先把需要的变量全部复制到一个excel表里，然后在`examples`找到对应的数据处理代码，让AI跑一下也行。
+或者拿代码直接问AI，AI会明白的（）
 
 ## 隐私与密钥
 
@@ -95,6 +97,7 @@ config:
 |---|---|
 | 模型加载（每次单条调用重新加载） | 8–15 秒 |
 | 批量 1,000 条（加载一次） | 约 1 分钟（CUDA） |
+这个数据是AI编的，不过确实挺快的我保证。
 
 ## 目录结构
 
