@@ -1,0 +1,119 @@
+# Clinical Trial Condition Lookup
+
+DeepSeek Harness (DSH) 插件 + 微调好的 PubMedBERT/BiomedBERT 分类器：按 **NCT 号**查阅 ClinicalTrials.gov，
+辅助判断试验的 condition 属于 24 个 MeSH 疾病大类中的哪一类。
+
+三种用法，任选其一：
+
+- **模型判断**：本地跑微调模型，给出类别、置信度、top3；
+- **智能体判断**：把试验的官方登记内容交给 DSH 智能体，由它读页面给结论；
+- **自己看**：一键打开 ClinicalTrials.gov 原页面。
+
+支持单条和批量（CSV 名单）。
+
+> 仅供研究使用，不是医疗器械，不构成临床决策依据。
+
+## 目录
+
+```
+plugin/     DSH 插件（面板 + Host 路由 + Python 推理脚本）
+model/      模型目录（权重不随仓库分发，见 model/README.md）
+scripts/    下载模型的脚本
+examples/   批量输入样例
+```
+
+## 模型
+
+- 基座：`microsoft/BiomedNLP-BiomedBERT-base-uncased-abstract-fulltext`（MIT）
+- 任务：24 类单标签分类（C01…C26 的子集 + MENT + NONDIS）
+- 输入：`title / conditions / interventions / primary outcomes` 四段文本
+- 指标（held-out test 13,294 条）：accuracy 92.99%，macro-F1 0.8795
+- 权重约 418 MB，**放在 GitHub Release 附件**，不占 LFS 额度
+
+### 下载模型
+
+到本仓库的 **Releases** 页面下载 `model-v2.zip`，然后：
+
+```bash
+python scripts/fetch_model.py --zip model-v2.zip
+# 或直接给直链
+python scripts/fetch_model.py --url https://github.com/<you>/clinical-trial-lookup/releases/download/v2/model-v2.zip
+```
+
+脚本会把 `config.json / model.safetensors / tokenizer.json / tokenizer_config.json / label_map.json`
+解压到 `model/`。
+
+> 为什么不用 Git LFS：GitHub 普通文件上限 100 MB，LFS 免费额度是 1 GB 存储 + 1 GB/月流量，
+> 每次克隆都会消耗仓库所有者的带宽；418 MB 的权重公开分发会很快耗尽。Release 附件不占这个额度。
+
+## 安装（DSH）
+
+### 1. 准备
+
+- DSH Desktop 或 `dsh web`，profile 可用（下文以 `desktop` 为例）
+- Python 3.10+，装好 `torch`、`transformers`、`numpy`（CPU 可跑，CUDA 更快）
+- 模型已按上一节下载到 `model/`
+
+### 2. 指向你的路径
+
+把 `plugin/cordis.patch.yml.example` 复制成 `plugin/cordis.patch.yml`，填三处：
+
+```yaml
+config:
+  pythonExe: 'C:\path\to\python.exe'      # 装了 torch 的解释器
+  modelDir:  '<repo>\model'               # 本仓库的 model 目录
+  runDir:    '<repo>\model'               # 同一个目录（里面要有 label_map.json）
+```
+
+> 也可以不写 `cordis.patch.yml`，装好后在 profile 的 `cordis.patch.yml` 里覆盖同样的三项
+> （patch 会整体替换 `config`，字段要写全：`apiBase`、`fetchTimeoutMs`、`pythonExe`、`modelDir`、`runDir`、`predictTimeoutMs`）。
+
+### 3. 安装插件
+
+- **界面**：设置 → 插件 → 添加插件 → 选择本地目录 `plugin/`；
+- 或按 DSH 的 `install_bundle` 流程安装该目录。
+
+安装后 **重启 DSH**（Host 端要注册取数与推理路由）。
+
+### 4. 使用
+
+- 会话标题栏 **「查阅」** 按钮，或右侧栏 **+** → **临床试验查阅**；
+- 单条：输入 `NCT04769414`，选 **模型** 或 **智能体**，点 **查阅**；
+- 批量：选择 CSV（需 `Nct` 列，可选 `brief_title`/`conditions`/`Interventions_treatment`/`primary_outcomes_clean`），点 **批量查阅**；
+- 模型引擎可 **导出结果 CSV**。
+
+样例名单见 `examples/sample_batch.csv`。
+
+## 隐私与密钥
+
+- **不需要任何 API key**。模型在本地跑，插件只访问 `clinicaltrials.gov` 的公开 API。
+- 插件不上传数据、不写外部存储；批量结果只在浏览器里生成、由你导出。
+- 仓库里不含任何凭据、路径或本机配置。
+
+## 模型推理性能
+
+| 场景 | 耗时 |
+|---|---|
+| 模型加载（每次单条调用重新加载） | 8–15 秒 |
+| 批量 1,000 条（加载一次） | 约 1 分钟（CUDA） |
+
+## 目录结构
+
+```
+plugin/
+  index.js                 Host：/ct-lookup/study、/predict、/predict-batch
+  client.js                面板：单条 + 批量，引擎二选一
+  python/predict.py        单条推理
+  python/predict_batch.py  批量推理（一次加载）
+  python/requirements.txt
+  locale/ docs/ icon.svg
+  cordis.patch.yml.example
+model/README.md             模型说明与放置方式
+scripts/fetch_model.py      从 Release 下载并解压权重
+examples/sample_batch.csv
+```
+
+## License
+
+代码 MIT。模型权重是基于 BiomedBERT（MIT）微调的派生作品，同样以 MIT 提供；使用时请保留基座模型署名。
+训练数据来自 ClinicalTrials.gov 的公开登记信息。

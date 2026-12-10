@@ -1,0 +1,15 @@
+# 临床试验查阅：模型判断 + 智能体判断 + 自己看页面。
+# 复制成 cordis.patch.yml 后把三处路径改成你自己的。
+- insert:
+    - id: clinical-trial-lookup
+      name: '@local/clinical-trial-lookup'
+      config:
+        apiBase: 'https://clinicaltrials.gov/api/v2/studies/'
+        fetchTimeoutMs: 20000
+        # 装了 torch + transformers 的 Python
+        pythonExe: 'C:\path\to\python.exe'
+        # 本仓库的 model 目录
+        modelDir: 'C:\path\to\clinical-trial-lookup\model'
+        # 同一个目录（里面要有 label_map.json）
+        runDir: 'C:\path\to\clinical-trial-lookup\model'
+        predictTimeoutMs: 300000

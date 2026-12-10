@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "Clinical trial lookup",
+    "description": "A one-case review bench in the right sidebar: type an NCT id or a condition and either ask the local v2 model (class, confidence, top-3), ask the agent to read the trial page for a second opinion, or open ClinicalTrials.gov and check it yourself.",
+    "detail": "docs/DETAIL.md"
+  }
+}

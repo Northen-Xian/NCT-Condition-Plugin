@@ -1,0 +1,642 @@
+/**
+ * 临床试验查阅 — Client half.
+ *
+ * 只认 NCT 号。单条和批量两种用法，判断引擎二选一：本地模型 / 智能体。
+ *   单条：输入 NCT → 取官方登记 → 模型给类别，或让智能体看页面；也可直接开页面。
+ *   批量：选一个名单 CSV（如 师姐1000条测试_merged.csv）→ 模型整批评分 / 智能体分批看。
+ *
+ * 面板只做展示与转发：取数走 Host 路由，判断走模型或智能体。
+ */
+window.__ModuleLoader__.load({
+  id: '@local/clinical-trial-lookup',
+  factory(require) {
+    const React = require('react')
+    const h = React.createElement
+    const { useCallback, useMemo, useRef, useState } = React
+
+    const ID = '@local/clinical-trial-lookup'
+    const KIND = 'ct-lookup'
+    const NS = 'clinicalTrialLookup'
+    const ROUTE = '/ct-lookup'
+    const AGENT_BATCH = 20
+
+    let t = (key) => key
+    let ctxRef = null
+
+    const COPY = {
+      zh: {
+        tab: '临床试验查阅',
+        guide: '临床试验查阅',
+        guideDesc: '按 NCT 查：模型判断、智能体看页面、自己打开页面',
+        header: '查阅',
+        headerTitle: '打开临床试验查阅面板',
+        singleTitle: '单条',
+        nctLabel: 'NCT 号',
+        placeholder: 'NCT04769414',
+        engine: '判断引擎',
+        engineModel: '模型',
+        engineAgent: '智能体',
+        lookup: '查阅',
+        openPage: '打开页面',
+        modelBusy: '模型加载中…（约 15 秒）',
+        agentBusy: '已发送…',
+        loadingStudy: '正在取试验信息…',
+        studyTitle: '官方登记',
+        mesh: 'MeSH',
+        summary: '摘要',
+        snapshot: '登记版本',
+        modelTitle: '模型输出',
+        confidence: '置信度',
+        top3: '候选',
+        sent: '已发给智能体，回答在对话里。',
+        noSession: '当前会话还没准备好。',
+        badNct: '只支持 NCT 号，例如 NCT04769414。',
+        failed: '失败：',
+        batchTitle: '批量',
+        pickFile: '选择名单 CSV',
+        noFile: '未载入名单',
+        loaded: '条已载入',
+        runBatch: '批量查阅',
+        runBatchNext: '继续发送',
+        batchBusy: '处理中…',
+        batchSent: '已发',
+        judged: '已评分',
+        exportCsv: '导出结果 CSV',
+        clear: '清空',
+        hint: '单条和批量都按上面选定的引擎处理。',
+        batchHint: 'CSV 需要 Nct 列；有 brief_title / conditions / Interventions_treatment / primary_outcomes_clean 更好。',
+        trunc: '表格只显示前 200 行，导出含全部',
+      },
+      en: {
+        tab: 'Trial lookup',
+        guide: 'Trial lookup',
+        guideDesc: 'By NCT: model, agent, or open the page yourself',
+        header: 'Lookup',
+        headerTitle: 'Open the clinical trial lookup panel',
+        singleTitle: 'Single',
+        nctLabel: 'NCT id',
+        placeholder: 'NCT04769414',
+        engine: 'Engine',
+        engineModel: 'Model',
+        engineAgent: 'Agent',
+        lookup: 'Look up',
+        openPage: 'Open page',
+        modelBusy: 'Loading the model… (~15s)',
+        agentBusy: 'Sent…',
+        loadingStudy: 'Loading the trial…',
+        studyTitle: 'Registry record',
+        mesh: 'MeSH',
+        summary: 'Summary',
+        snapshot: 'Record version',
+        modelTitle: 'Model output',
+        confidence: 'Confidence',
+        top3: 'Top 3',
+        sent: 'Sent to the agent; see the conversation.',
+        noSession: 'This session is not ready.',
+        badNct: 'NCT id only, e.g. NCT04769414.',
+        failed: 'Failed: ',
+        batchTitle: 'Batch',
+        pickFile: 'Choose CSV',
+        noFile: 'No list loaded',
+        loaded: 'rows loaded',
+        runBatch: 'Run batch',
+        runBatchNext: 'Send next',
+        batchBusy: 'Working…',
+        batchSent: 'sent',
+        judged: 'scored',
+        exportCsv: 'Export CSV',
+        clear: 'Clear',
+        hint: 'Single and batch both use the engine selected above.',
+        batchHint: 'The CSV needs an Nct column; brief_title / conditions / Interventions_treatment / primary_outcomes_clean are used when present.',
+        trunc: 'Showing the first 200 rows; export has all',
+      },
+    }
+
+    const S = {
+      wrap: {
+        display: 'flex', flexDirection: 'column', gap: '8px', height: '100%', minHeight: 0,
+        overflowY: 'auto', boxSizing: 'border-box', padding: '12px 12px 16px',
+        color: 'var(--dsw-alias-label-primary)', fontSize: '12.5px', lineHeight: 1.45, fontFamily: 'inherit',
+      },
+      label: { color: 'var(--dsw-alias-label-secondary)', fontSize: '11.5px' },
+      input: {
+        width: '100%', boxSizing: 'border-box', border: '1px solid var(--dsw-alias-border-l2)',
+        borderRadius: '6px', background: 'var(--dsw-alias-bg-layer-1)', color: 'inherit',
+        padding: '6px 8px', fontSize: '12.5px', fontFamily: 'inherit', outline: 'none',
+      },
+      row: { display: 'flex', gap: '6px', flexWrap: 'wrap', alignItems: 'center' },
+      primary: {
+        border: '1px solid var(--dsw-alias-button-primary-fill)', background: 'var(--dsw-alias-button-primary-fill)',
+        color: 'var(--dsw-alias-label-primary-foreground)', borderRadius: '6px', padding: '5px 10px',
+        fontSize: '12.5px', fontFamily: 'inherit', cursor: 'pointer',
+      },
+      secondary: {
+        border: '1px solid var(--dsw-alias-border-l3)', background: 'var(--dsw-alias-bg-layer-2)',
+        color: 'var(--dsw-alias-label-primary)', borderRadius: '6px', padding: '5px 10px',
+        fontSize: '12.5px', fontFamily: 'inherit', cursor: 'pointer',
+      },
+      busy: { opacity: 0.6, cursor: 'default' },
+      card: {
+        border: '1px solid var(--dsw-alias-border-l2)', background: 'var(--dsw-alias-bg-layer-1)',
+        borderRadius: '8px', padding: '8px 10px',
+      },
+      cardTitle: { color: 'var(--dsw-alias-label-tertiary)', fontSize: '11px', marginBottom: '4px' },
+      title: { fontWeight: 600, fontSize: '12.5px', marginBottom: '4px' },
+      chip: {
+        display: 'inline-block', border: '1px solid var(--dsw-alias-border-l2)',
+        background: 'var(--dsw-alias-bg-layer-2)', borderRadius: '999px', padding: '0 7px',
+        margin: '0 4px 4px 0', fontSize: '11.5px',
+      },
+      meta: { color: 'var(--dsw-alias-label-tertiary)', fontSize: '11px' },
+      summary: { color: 'var(--dsw-alias-label-secondary)', fontSize: '11.5px' },
+      pred: { fontSize: '15px', fontWeight: 600 },
+      barTrack: {
+        height: '6px', background: 'var(--dsw-alias-bg-layer-2)', borderRadius: '3px',
+        overflow: 'hidden', margin: '4px 0 6px',
+      },
+      ok: { color: 'var(--dsw-alias-state-success-primary)', fontSize: '11.5px' },
+      err: { color: 'var(--dsw-alias-state-error-primary)', fontSize: '11.5px', wordBreak: 'break-word' },
+      hint: { color: 'var(--dsw-alias-label-tertiary)', fontSize: '11.5px' },
+      divider: { borderTop: '1px solid var(--dsw-alias-border-l2)', margin: '4px 0' },
+      sectionTitle: { fontWeight: 600, fontSize: '12px' },
+      list: { display: 'flex', flexDirection: 'column', gap: '2px', maxHeight: '240px', overflowY: 'auto' },
+      item: {
+        display: 'flex', gap: '6px', alignItems: 'baseline', borderBottom: '1px solid var(--dsw-alias-border-l1)',
+        padding: '2px 0', fontSize: '11.5px',
+      },
+      mono: { fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace', fontSize: '11px' },
+      glyph: { display: 'block', flex: '0 0 auto' },
+    }
+
+    const IconGlyph = ({ size = 14 }) => h('svg', {
+      viewBox: '0 0 16 16', width: size, height: size, 'aria-hidden': true, style: S.glyph,
+    },
+    h('circle', { cx: 7, cy: 7, r: 4.4, fill: 'none', stroke: 'currentColor', strokeWidth: 1.4 }),
+    h('line', { x1: 10.4, y1: 10.4, x2: 14, y2: 14, stroke: 'currentColor', strokeWidth: 1.6, strokeLinecap: 'round' }))
+
+    const NCT = /^NCT\d{8}$/i
+    const isNct = (value) => NCT.test(value.trim())
+    const studyUrl = (nct) => `https://clinicaltrials.gov/study/${nct.toUpperCase()}`
+    const pct = (value) => (typeof value === 'number' ? `${(value * 100).toFixed(1)}%` : '—')
+
+    const parseCsv = (text) => {
+      let source = text
+      if (source.charCodeAt(0) === 0xfeff) source = source.slice(1)
+      const firstBreak = source.indexOf('\n')
+      const headerLine = firstBreak === -1 ? source : source.slice(0, firstBreak)
+      let delimiter = ','
+      if (headerLine.includes('\t') && !headerLine.includes(',')) delimiter = '\t'
+      else if (headerLine.includes(';') && !headerLine.includes(',')) delimiter = ';'
+
+      const rows = []
+      let row = []
+      let field = ''
+      let quoted = false
+      for (let i = 0; i < source.length; i += 1) {
+        const ch = source[i]
+        if (quoted) {
+          if (ch === '"') {
+            if (source[i + 1] === '"') { field += '"'; i += 1 } else quoted = false
+          } else field += ch
+          continue
+        }
+        if (ch === '"') quoted = true
+        else if (ch === delimiter) { row.push(field); field = '' }
+        else if (ch === '\n') { row.push(field); rows.push(row); row = []; field = '' }
+        else if (ch !== '\r') field += ch
+      }
+      if (field.length > 0 || row.length > 0) { row.push(field); rows.push(row) }
+      return rows.filter((entry) => entry.some((cell) => String(cell).trim().length > 0))
+    }
+
+    const ALIASES = {
+      nct: ['nct', 'nctid', 'nctnumber', 'nct编号'],
+      title: ['title', 'brieftitle', '标题'],
+      conditions: ['conditions', 'condition', '条件'],
+      interventions: ['interventions', 'intervention', 'interventionstreatment', '干预'],
+      outcomes: ['outcomes', 'primaryoutcomesclean', 'primaryoutcome', '主要结局'],
+    }
+    const norm = (value) => String(value ?? '').toLowerCase().replace(/[\s_\-（）()【】[\]]/g, '')
+
+    const pickColumn = (headers, aliases) => {
+      const normalized = headers.map(norm)
+      for (const alias of aliases) {
+        const exact = normalized.indexOf(alias)
+        if (exact !== -1) return exact
+      }
+      for (const alias of aliases) {
+        if (alias.length < 2) continue
+        const loose = normalized.findIndex((header) => header.includes(alias))
+        if (loose !== -1) return loose
+      }
+      return -1
+    }
+
+    const decodeCsvBytes = (buffer) => {
+      const bytes = new Uint8Array(buffer)
+      let text = new TextDecoder('utf-8').decode(bytes)
+      if (text.includes('\uFFFD')) {
+        try { text = new TextDecoder('gbk').decode(bytes) } catch { /* keep utf-8 */ }
+      }
+      return text
+    }
+
+    const Panel = ({ sessionId }) => {
+      const [nct, setNct] = useState('')
+      const [engine, setEngine] = useState('model')
+      const [study, setStudy] = useState(null)
+      const [model, setModel] = useState(null)
+      const [status, setStatus] = useState(null)
+      const [loadingStudy, setLoadingStudy] = useState(false)
+      const [predicting, setPredicting] = useState(false)
+      const [sending, setSending] = useState(false)
+
+      const [batch, setBatch] = useState({ fileName: '', rows: [], results: {}, sent: 0 })
+      const [batchBusy, setBatchBusy] = useState(false)
+      const [batchStatus, setBatchStatus] = useState(null)
+      const fileRef = useRef(null)
+
+      const loadStudy = useCallback(async (value) => {
+        setLoadingStudy(true)
+        try {
+          const response = await fetch(`${ROUTE}/study?nct=${encodeURIComponent(value)}`)
+          if (!response.ok) throw new Error(`HTTP ${response.status}`)
+          const payload = await response.json()
+          if (!payload.ok) throw new Error(payload.error || 'unknown')
+          setStudy(payload.data)
+          return payload.data
+        } catch (cause) {
+          setStudy(null)
+          setStatus({ kind: 'err', text: `${t('failed')}${cause?.message ?? cause}` })
+          return null
+        } finally {
+          setLoadingStudy(false)
+        }
+      }, [])
+
+      const runModel = useCallback(async () => {
+        const value = nct.trim()
+        if (!isNct(value)) {
+          setStatus({ kind: 'err', text: t('badNct') })
+          return
+        }
+        setPredicting(true)
+        setStatus(null)
+        setModel(null)
+        try {
+          const data = study ?? (await loadStudy(value.toUpperCase()))
+          if (!data) return
+          const response = await fetch(`${ROUTE}/predict`, {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({
+              title: data.title,
+              conditions: data.conditions.join(' | '),
+              interventions: data.interventions.join(' | '),
+              outcomes: data.outcomes.join(' | '),
+            }),
+          })
+          const payload = await response.json()
+          if (!payload.ok) throw new Error(payload.error || `HTTP ${response.status}`)
+          setModel(payload.data)
+        } catch (cause) {
+          setStatus({ kind: 'err', text: `${t('failed')}${cause?.message ?? cause}` })
+        } finally {
+          setPredicting(false)
+        }
+      }, [nct, study, loadStudy])
+
+      const askAgent = useCallback(async () => {
+        const value = nct.trim()
+        if (!isNct(value)) {
+          setStatus({ kind: 'err', text: t('badNct') })
+          return
+        }
+        const session = ctxRef?.sessions?.binding(sessionId)?.session
+        if (!session || typeof session.prompt !== 'function') {
+          setStatus({ kind: 'err', text: t('noSession') })
+          return
+        }
+        setSending(true)
+        setStatus(null)
+        try {
+          const id = value.toUpperCase()
+          const data = study ?? (await loadStudy(id))
+          const block = data
+            ? [
+              `官方条件：${data.conditions.join(' | ') || '—'}`,
+              `MeSH：${data.meshes.map((item) => item.term).join('; ') || '无'}`,
+              `干预：${data.interventions.join('; ') || '—'}`,
+              `摘要：${(data.summary || '').slice(0, 400) || '—'}`,
+            ].join('\n')
+            : ''
+          const text = `请查阅 ClinicalTrials.gov 上 ${id} 这个试验，判断它的主要研究疾病属于 24 个疾病大类中的哪一类。\n\n${block}\n\n请先给类别代码和中文名，再说明依据（引用具体 MeSH 词或摘要原句）和把握度（高/中/低）；证据不足就给「两可」并说明缺什么。`
+          const result = await session.prompt([{ type: 'text', text }], 'queue')
+          if (result && result.ok === false) throw new Error(result.error?.message ?? 'prompt rejected')
+          setStatus({ kind: 'ok', text: t('sent') })
+        } catch (cause) {
+          setStatus({ kind: 'err', text: `${t('failed')}${cause?.message ?? String(cause)}` })
+        } finally {
+          setSending(false)
+        }
+      }, [nct, study, sessionId, loadStudy])
+
+      const openPage = useCallback(() => {
+        const value = nct.trim()
+        if (!isNct(value)) {
+          setStatus({ kind: 'err', text: t('badNct') })
+          return
+        }
+        try {
+          window.open(studyUrl(value), '_blank', 'noopener,noreferrer')
+        } catch {
+          /* link in the card is the fallback */
+        }
+      }, [nct])
+
+      const onKeyDown = (event) => {
+        if (event.key === 'Enter' && !event.shiftKey) {
+          event.preventDefault()
+          if (predicting || sending) return
+          if (engine === 'agent') askAgent()
+          else runModel()
+        }
+      }
+
+      const onFile = useCallback(async (event) => {
+        const file = event.target.files?.[0]
+        event.target.value = ''
+        if (!file) return
+        setBatchStatus(null)
+        try {
+          if (/\.xlsx?$/i.test(file.name)) throw new Error('先另存为 CSV')
+          const table = parseCsv(decodeCsvBytes(await file.arrayBuffer()))
+          if (table.length < 2) throw new Error('CSV 至少要有表头和一行数据')
+          const headers = table[0].map((cell) => String(cell).trim())
+          const index = {}
+          for (const [field, aliases] of Object.entries(ALIASES)) index[field] = pickColumn(headers, aliases)
+          if (index.nct < 0) throw new Error('找不到 Nct 列')
+          const seen = new Set()
+          const rows = []
+          for (let i = 1; i < table.length; i += 1) {
+            const cells = table[i]
+            const read = (field) => (index[field] >= 0 ? String(cells[index[field]] ?? '').trim() : '')
+            const id = read('nct').toUpperCase()
+            if (!NCT.test(id) || seen.has(id)) continue
+            seen.add(id)
+            rows.push({
+              nct: id,
+              title: read('title'),
+              conditions: read('conditions'),
+              interventions: read('interventions'),
+              outcomes: read('outcomes'),
+            })
+          }
+          if (rows.length === 0) throw new Error('没有有效的 NCT 行')
+          setBatch({ fileName: file.name, rows, results: {}, sent: 0 })
+        } catch (cause) {
+          setBatchStatus({ kind: 'err', text: `${t('failed')}${cause?.message ?? cause}` })
+        }
+      }, [])
+
+      const runModelBatch = useCallback(async () => {
+        if (batch.rows.length === 0) return
+        setBatchBusy(true)
+        setBatchStatus(null)
+        try {
+          const response = await fetch(`${ROUTE}/predict-batch`, {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({
+              items: batch.rows.map((row) => ({
+                title: row.title, conditions: row.conditions, interventions: row.interventions, outcomes: row.outcomes,
+              })),
+            }),
+          })
+          const payload = await response.json()
+          if (!payload.ok) throw new Error(payload.error || `HTTP ${response.status}`)
+          const results = {}
+          ;(payload.data.predictions ?? []).forEach((item, position) => {
+            const row = batch.rows[position]
+            if (row) results[row.nct] = item
+          })
+          setBatch((prev) => ({ ...prev, results }))
+          setBatchStatus({ kind: 'ok', text: `${t('judged')} ${Object.keys(results).length} / ${batch.rows.length}` })
+        } catch (cause) {
+          setBatchStatus({ kind: 'err', text: `${t('failed')}${cause?.message ?? cause}` })
+        } finally {
+          setBatchBusy(false)
+        }
+      }, [batch.rows])
+
+      const runAgentBatch = useCallback(async () => {
+        if (batch.rows.length === 0) return
+        const session = ctxRef?.sessions?.binding(sessionId)?.session
+        if (!session || typeof session.prompt !== 'function') {
+          setBatchStatus({ kind: 'err', text: t('noSession') })
+          return
+        }
+        const next = batch.rows.slice(batch.sent, batch.sent + AGENT_BATCH)
+        if (next.length === 0) {
+          setBatchStatus({ kind: 'ok', text: '全部已发完' })
+          return
+        }
+        setBatchBusy(true)
+        setBatchStatus(null)
+        try {
+          const list = next.map((row) => `- ${row.nct}${row.conditions ? `（${row.conditions}）` : ''}`).join('\n')
+          const text = `请逐个查阅 ClinicalTrials.gov 上这些试验，判断每个试验的主要研究疾病属于 24 个疾病大类中的哪一类。先给 NCT，再给类别代码+中文名，每条一行，附一句依据和把握度（高/中/低）：\n${list}`
+          const result = await session.prompt([{ type: 'text', text }], 'queue')
+          if (result && result.ok === false) throw new Error(result.error?.message ?? 'prompt rejected')
+          setBatch({ ...batch, sent: batch.sent + next.length })
+          setBatchStatus({ kind: 'ok', text: `${t('batchSent')} ${batch.sent + next.length} / ${batch.rows.length}` })
+        } catch (cause) {
+          setBatchStatus({ kind: 'err', text: `${t('failed')}${cause?.message ?? cause}` })
+        } finally {
+          setBatchBusy(false)
+        }
+      }, [batch, sessionId])
+
+      const exportCsv = useCallback(() => {
+        if (batch.rows.length === 0) return
+        const header = ['nct_id', 'model_label', 'model_name', 'confidence', 'top3', 'conditions']
+        const lines = batch.rows.map((row) => {
+          const hit = batch.results[row.nct]
+          const values = [
+            row.nct,
+            hit?.label ?? '',
+            hit?.name ?? '',
+            typeof hit?.confidence === 'number' ? hit.confidence.toFixed(6) : '',
+            (hit?.top3 ?? []).map((item) => `${item.code}:${item.prob.toFixed(4)}`).join(';'),
+            row.conditions,
+          ]
+          return values.map((value) => (/[",\n]/.test(String(value)) ? `"${String(value).replaceAll('"', '""')}"` : value)).join(',')
+        })
+        const blob = new Blob([`\uFEFF${[header.join(','), ...lines].join('\n')}\n`], { type: 'text/csv;charset=utf-8' })
+        const url = URL.createObjectURL(blob)
+        const link = document.createElement('a')
+        link.href = url
+        link.download = `ct_lookup_${Date.now()}.csv`
+        link.click()
+        setTimeout(() => URL.revokeObjectURL(url), 4000)
+      }, [batch])
+
+      const studyCard = study ? h('div', { style: S.card },
+        h('div', { style: S.cardTitle }, t('studyTitle')),
+        h('div', { style: S.title }, study.title || study.nctId),
+        h('div', { style: { marginBottom: '4px' } },
+          study.conditions.map((item) => h('span', { key: item, style: S.chip }, item))),
+        study.meshes.length > 0 ? h('div', { style: { marginBottom: '4px' } },
+          h('span', { style: S.meta }, `${t('mesh')}: `),
+          study.meshes.map((item) => h('span', { key: item.id || item.term, style: S.chip }, item.term))) : null,
+        study.summary ? h('div', { style: S.summary }, study.summary.slice(0, 220), study.summary.length > 220 ? '…' : '') : null,
+        h('div', { style: { ...S.meta, marginTop: '4px' } },
+          `${study.nctId} · ${study.status} · ${t('snapshot')} ${study.snapshot_date || '—'}`)) : null
+
+      const modelCard = model ? h('div', { style: S.card },
+        h('div', { style: S.cardTitle }, t('modelTitle')),
+        h('div', { style: S.pred }, `${model.label}${model.name ? ' ' + model.name : ''}`),
+        h('div', { style: { ...S.meta, marginBottom: '2px' } }, `${t('confidence')} ${pct(model.confidence)}`),
+        h('div', { style: S.barTrack },
+          h('div', {
+            style: {
+              width: `${Math.max(2, Math.round((model.confidence ?? 0) * 100))}%`,
+              height: '100%',
+              background: model.confidence < 0.8
+                ? 'var(--dsw-alias-state-warn-primary)'
+                : 'var(--dsw-alias-state-success-primary)',
+            },
+          })),
+        h('div', { style: S.meta }, `${t('top3')}: ` + (model.top3 ?? []).map((item) => `${item.code} ${pct(item.prob)}`).join(' · '))) : null
+
+      const judged = Object.keys(batch.results).length
+      const batchRows = useMemo(() => batch.rows.slice(0, 200), [batch.rows])
+
+      const batchCard = h('div', null,
+        h('div', { style: S.row },
+          h('span', { style: S.sectionTitle }, t('batchTitle')),
+          h('span', { style: { flex: '1 1 auto' } }),
+          h('button', { type: 'button', style: S.secondary, onClick: () => fileRef.current?.click() }, t('pickFile')),
+          h('input', {
+            ref: fileRef, type: 'file', accept: '.csv,text/csv', style: { display: 'none' }, onChange: onFile,
+          })),
+        h('div', { style: S.meta },
+          batch.fileName ? `${batch.fileName} · ${batch.rows.length} ${t('loaded')}` : t('noFile')),
+        batch.rows.length > 0 ? h('div', { style: S.row },
+          h('button', {
+            type: 'button',
+            style: batchBusy ? { ...S.primary, ...S.busy } : S.primary,
+            disabled: batchBusy,
+            onClick: engine === 'agent' ? runAgentBatch : runModelBatch,
+          }, batchBusy
+            ? t('batchBusy')
+            : (engine === 'agent' && batch.sent > 0 ? t('runBatchNext') : t('runBatch'))),
+          h('button', { type: 'button', style: S.secondary, onClick: exportCsv, disabled: judged === 0 }, t('exportCsv'))) : null,
+        batch.rows.length > 0 ? h('div', { style: S.meta },
+          `${t('judged')} ${judged} / ${batch.rows.length} · ${t('batchSent')} ${batch.sent} / ${batch.rows.length}`) : null,
+        batchStatus ? h('div', { style: batchStatus.kind === 'ok' ? S.ok : S.err }, batchStatus.text) : null,
+        batch.rows.length > 0 ? h('div', { style: S.list },
+          batchRows.map((row) => {
+            const hit = batch.results[row.nct]
+            return h('div', { key: row.nct, style: S.item },
+              h('span', { style: S.mono }, row.nct),
+              h('span', { style: { color: 'var(--dsw-alias-label-secondary)' } }, hit ? `${hit.label} ${pct(hit.confidence)}` : '—'),
+              h('span', {
+                style: { color: 'var(--dsw-alias-label-tertiary)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' },
+              }, row.conditions || row.title || ''))
+          })) : null,
+        batch.rows.length > 200 ? h('div', { style: S.meta }, t('trunc')) : null)
+
+      return h('div', { style: S.wrap },
+        h('div', { style: S.row }, h('span', { style: S.sectionTitle }, t('singleTitle'))),
+        h('div', { style: S.label }, t('nctLabel')),
+        h('input', {
+          style: S.input,
+          value: nct,
+          placeholder: t('placeholder'),
+          spellCheck: false,
+          autoComplete: 'off',
+          onChange: (event) => setNct(event.target.value),
+          onKeyDown,
+        }),
+        h('div', { style: S.row },
+          h('span', { style: S.meta }, t('engine')),
+          h('label', { style: { ...S.meta, cursor: 'pointer' } },
+            h('input', {
+              type: 'radio', name: 'ct-engine', checked: engine === 'model',
+              onChange: () => setEngine('model'),
+            }), ` ${t('engineModel')}`),
+          h('label', { style: { ...S.meta, cursor: 'pointer' } },
+            h('input', {
+              type: 'radio', name: 'ct-engine', checked: engine === 'agent',
+              onChange: () => setEngine('agent'),
+            }), ` ${t('engineAgent')}`)),
+        h('div', { style: S.row },
+          h('button', {
+            type: 'button',
+            style: (predicting || sending) ? { ...S.primary, ...S.busy } : S.primary,
+            disabled: predicting || sending,
+            onClick: engine === 'agent' ? askAgent : runModel,
+          }, predicting ? t('modelBusy') : (sending ? t('agentBusy') : t('lookup'))),
+          h('button', { type: 'button', style: S.secondary, onClick: openPage }, t('openPage'))),
+        loadingStudy ? h('div', { style: S.meta }, t('loadingStudy')) : null,
+        status ? h('div', { style: status.kind === 'ok' ? S.ok : S.err }, status.text) : null,
+        studyCard,
+        modelCard,
+        h('div', { style: S.divider }),
+        batchCard,
+        h('div', { style: S.hint }, t('hint')),
+        h('div', { style: S.hint }, t('batchHint')))
+    }
+
+    const HeaderButton = () => h('button', {
+      type: 'button',
+      title: t('headerTitle'),
+      onClick: (event) => {
+        event.preventDefault()
+        event.stopPropagation()
+        try {
+          ctxRef?.sidebarRight?.openTab(KIND)
+        } catch {
+          /* guide card remains the fallback */
+        }
+      },
+      style: {
+        display: 'inline-flex', alignItems: 'center', gap: '4px',
+        border: '1px solid var(--dsw-alias-border-l2)', background: 'transparent',
+        color: 'var(--dsw-alias-label-secondary)', borderRadius: '6px', padding: '2px 7px',
+        height: '24px', fontFamily: 'inherit', fontSize: '12px', cursor: 'pointer', whiteSpace: 'nowrap',
+      },
+    }, h(IconGlyph, { size: 13 }), h('span', null, t('header')))
+
+    function apply(ctx) {
+      ctxRef = ctx
+      ctx.effect(() => ctx.locale.register(NS, { zh: COPY.zh, en: COPY.en }), 'clinical-trial-lookup: copy')
+      t = ctx.locale.bind(NS)
+      ctx.effect(() => ctx.sidebarRightTabs.register({
+        id: ID,
+        kind: KIND,
+        priority: 'builtin',
+        keepMounted: true,
+        title: () => t('tab'),
+        guide: [{ id: 'lookup', order: 30, title: () => t('guide'), description: () => t('guideDesc'), icon: IconGlyph }],
+      }), 'clinical-trial-lookup: tab type')
+      ctx.effect(() => ctx.slots.inject('sidebar.right.pane.tab', () => ctx.slots.register({
+        name: 'sidebar.right.pane.tab',
+        key: ID,
+        locale: NS,
+        inject: (sessionId) => ({ sessionId }),
+      }, Panel)), 'clinical-trial-lookup: panel')
+      ctx.effect(() => ctx.slots.inject('conversation.session.header.actions', () => ctx.slots.register({
+        name: 'conversation.session.header.actions',
+        id: 'clinical-trial-lookup',
+        locale: NS,
+      }, HeaderButton)), 'clinical-trial-lookup: header button')
+    }
+
+    return {
+      inject: ['slots', 'locale', 'sidebarRight', 'sidebarRightTabs', 'sessions'],
+      apply,
+    }
+  },
+})
