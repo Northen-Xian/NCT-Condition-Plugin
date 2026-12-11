@@ -79,6 +79,11 @@ window.__ModuleLoader__.load({
         saveNext: '保存并下一条',
         skip: '跳过',
         reviewAgent: '让智能体看',
+        openBg: '打开后台会话',
+        agentSuggestion: '智能体建议',
+        adopt: '采纳',
+        interventions: '干预',
+        outcomes: '主要结局',
         collapse: '收起',
         clear: '清空',
         hint: '智能体查阅走后台会话，不会出现在当前对话里。',
@@ -138,6 +143,11 @@ window.__ModuleLoader__.load({
         saveNext: 'Save and next',
         skip: 'Skip',
         reviewAgent: 'Ask the agent',
+        openBg: 'Open background session',
+        agentSuggestion: 'Agent suggestion',
+        adopt: 'Adopt',
+        interventions: 'Interventions',
+        outcomes: 'Primary outcomes',
         collapse: 'Collapse',
         clear: 'Clear',
         hint: 'Agent lookups run in a background session; the current conversation stays clean.',
@@ -341,8 +351,25 @@ window.__ModuleLoader__.load({
       const [reviewDraft, setReviewDraft] = useState('')
       const [reviewNote, setReviewNote] = useState('')
       const [reviewBusy, setReviewBusy] = useState(false)
+      const [bgId, setBgId] = useState(() => {
+        try { return (typeof localStorage !== 'undefined' && localStorage.getItem(BG_KEY)) || '' } catch { return '' }
+      })
+      const [agentAnswer, setAgentAnswer] = useState(null)
+      const answerDirRef = useRef('')
       const fileRef = useRef(null)
       const bgRef = useRef(null)
+
+      const ensureAnswerDir = useCallback(async () => {
+        if (answerDirRef.current) return answerDirRef.current
+        try {
+          const response = await fetch(`${ROUTE}/answer-dir`)
+          const payload = await response.json()
+          if (payload && payload.ok && payload.data?.dir) answerDirRef.current = payload.data.dir
+        } catch {
+          /* 拿不到就不要求写文件 */
+        }
+        return answerDirRef.current
+      }, [])
 
       /** 把请求发到一个专用后台会话：当前对话里不会出现任何消息。 */
       const sendToBackground = useCallback(async (text) => {
@@ -362,11 +389,13 @@ window.__ModuleLoader__.load({
         }
         id = await sessions.create({})
         bgRef.current = id
+        setBgId(id)
         try {
           if (typeof localStorage !== 'undefined') localStorage.setItem(BG_KEY, id)
         } catch {
           /* 存不了就只在本次生效 */
         }
+        try { await sessions.refresh() } catch { /* 列表刷新失败不影响发送 */ }
         try {
           await sessions.using(id, { source: 'controllerOperation' }, async (ref) => {
             const binding = await ref.ready
@@ -377,6 +406,16 @@ window.__ModuleLoader__.load({
         }
         return deliver(id)
       }, [])
+
+      const openBackground = useCallback(() => {
+        const id = bgId || bgRef.current
+        if (!id) return
+        try {
+          ctxRef?.uiWorkspace?.openSession(id)
+        } catch {
+          /* 导航失败时退回侧栏手动找 */
+        }
+      }, [bgId])
 
       const loadStudy = useCallback(async (value) => {
         setLoadingStudy(true)
@@ -447,7 +486,11 @@ window.__ModuleLoader__.load({
               `摘要：${(data.summary || '').slice(0, 400) || '—'}`,
             ].join('\n')
             : ''
-          const text = `请查阅 ClinicalTrials.gov 上 ${id} 这个试验，判断它的主要研究疾病属于 24 个疾病大类中的哪一类。\n\n${block}\n\n请先给类别中文名和代码，再说明依据（引用具体 MeSH 词或摘要原句）和把握度（高/中/低）；证据不足就给「两可」并说明缺什么。`
+          const dir = await ensureAnswerDir()
+          const fileHint = dir
+            ? `\n\n另外请把结论写成 JSON 文件：${dir}/${id}.json，内容 {"label":"类别代码","confidence":"high|medium|low","reason":"一句话"}（已存在就覆盖）。`
+            : ''
+          const text = `请查阅 ClinicalTrials.gov 上 ${id} 这个试验，判断它的主要研究疾病属于 24 个疾病大类中的哪一类。\n\n${block}\n\n请先给类别中文名和代码，再说明依据（引用具体 MeSH 词或摘要原句）和把握度（高/中/低）；证据不足就给「两可」并说明缺什么。${fileHint}`
           const result = await sendToBackground(text)
           if (result && result.ok === false) throw new Error(result.error?.message ?? 'prompt rejected')
           setStatus({ kind: 'ok', text: t('sentBg') })
@@ -605,9 +648,13 @@ window.__ModuleLoader__.load({
         study.meshes.length > 0 ? h('div', { style: { marginBottom: '4px' } },
           h('span', { style: S.meta }, `${t('mesh')}: `),
           study.meshes.map((item) => h('span', { key: item.id || item.term, style: S.chip }, item.term))) : null,
+        study.interventions.length > 0 ? h('div', { style: { ...S.meta, marginBottom: '2px' } },
+          `${t('interventions')}: ${study.interventions.slice(0, 6).join('; ')}`) : null,
+        study.outcomes.length > 0 ? h('div', { style: { ...S.meta, marginBottom: '2px' } },
+          `${t('outcomes')}: ${study.outcomes.slice(0, 3).join('; ')}`) : null,
         study.summary ? h('div', { style: S.summary }, study.summary.slice(0, 220), study.summary.length > 220 ? '…' : '') : null,
         h('div', { style: { ...S.meta, marginTop: '4px' } },
-          `${study.nctId} · ${study.status} · ${t('snapshot')} ${study.snapshot_date || '—'}`)) : null
+          `${study.nctId} · ${study.status} · ${(study.phases ?? []).join('/') || '—'} · n=${study.enrollment ?? '—'} · ${t('snapshot')} ${study.snapshot_date || '—'}`)) : null
 
       const modelCard = model ? h('div', { style: S.card },
         h('div', { style: S.cardTitle }, t('modelTitle')),
@@ -678,6 +725,35 @@ window.__ModuleLoader__.load({
           })
         return () => {
           alive = false
+        }
+      }, [currentReviewKey])
+
+      // 智能体把结论写成 JSON 文件，这里轮询取回；取到就停止。
+      useEffect(() => {
+        setAgentAnswer(null)
+        if (!currentReviewKey) return undefined
+        let alive = true
+        let stopped = false
+        const check = async () => {
+          try {
+            const response = await fetch(`${ROUTE}/answer?nct=${encodeURIComponent(currentReviewKey)}`)
+            const payload = await response.json()
+            if (alive && payload && payload.ok && payload.data) {
+              setAgentAnswer(payload.data)
+              stopped = true
+            }
+          } catch {
+            /* 继续轮询 */
+          }
+        }
+        check()
+        const timer = setInterval(() => {
+          if (stopped) clearInterval(timer)
+          else check()
+        }, 4000)
+        return () => {
+          alive = false
+          clearInterval(timer)
         }
       }, [currentReviewKey])
 
@@ -768,12 +844,27 @@ window.__ModuleLoader__.load({
                 `模型 ${batch.results[currentReview.nct].label} ${pct(batch.results[currentReview.nct].confidence)}`)),
             reviewBusy ? h('div', { style: S.meta }, t('loadingStudy')) : null,
             reviewStudy && reviewStudy.nctId === currentReview.nct ? h('div', null,
-              h('div', { style: { ...S.meta, marginTop: '4px' } }, reviewStudy.title),
+              h('div', { style: { ...S.meta, marginTop: '4px' } },
+                `${reviewStudy.title} · ${reviewStudy.status} · ${(reviewStudy.phases ?? []).join('/') || '—'} · n=${reviewStudy.enrollment ?? '—'}`),
               h('div', { style: { margin: '4px 0' } },
                 reviewStudy.conditions.map((item) => h('span', { key: item, style: S.chip }, item))),
               reviewStudy.meshes.length > 0 ? h('div', { style: { marginBottom: '4px' } },
                 reviewStudy.meshes.map((item) => h('span', { key: item.id || item.term, style: S.chip }, item.term))) : null,
-              reviewStudy.summary ? h('div', { style: S.summary }, reviewStudy.summary.slice(0, 220)) : null) : null,
+              reviewStudy.interventions.length > 0 ? h('div', { style: { ...S.meta, marginBottom: '2px' } },
+                `${t('interventions')}: ${reviewStudy.interventions.slice(0, 6).join('; ')}`) : null,
+              reviewStudy.outcomes.length > 0 ? h('div', { style: { ...S.meta, marginBottom: '2px' } },
+                `${t('outcomes')}: ${reviewStudy.outcomes.slice(0, 3).join('; ')}`) : null,
+              reviewStudy.summary ? h('div', { style: S.summary }, reviewStudy.summary.slice(0, 260)) : null) : null,
+            agentAnswer && agentAnswer.label ? h('div', { style: { ...S.card, padding: '6px 8px', marginTop: '6px' } },
+              h('div', { style: S.cardTitle }, t('agentSuggestion')),
+              h('div', null,
+                `${agentAnswer.label} ${CLASS_NAME[agentAnswer.label] ?? ''}${agentAnswer.confidence ? ` · ${agentAnswer.confidence}` : ''}`),
+              agentAnswer.reason ? h('div', { style: S.summary }, String(agentAnswer.reason).slice(0, 200)) : null,
+              CLASS_NAME[agentAnswer.label] ? h('button', {
+                type: 'button',
+                style: { ...S.secondary, marginTop: '4px' },
+                onClick: () => setReviewDraft(agentAnswer.label),
+              }, t('adopt')) : null) : null,
             h('div', { style: { ...S.row, marginTop: '6px' } },
               h('span', { style: S.meta }, t('finalLabel')),
               h('select', {
@@ -813,10 +904,15 @@ window.__ModuleLoader__.load({
                 type: 'button', style: S.secondary,
                 onClick: async () => {
                   const hit = batch.results[currentReview.nct]
-                  const text = `请查阅 ClinicalTrials.gov 上 ${currentReview.nct} 这个试验，判断主要研究疾病属于 24 类中的哪一类。模型初判是 ${hit.label}（置信度 ${pct(hit.confidence)}）。请给类别中文名+代码、依据和把握度；证据不足就说「两可」。`
+                  const dir = await ensureAnswerDir()
+                  const fileHint = dir
+                    ? `\n\n另外请把结论写成 JSON 文件：${dir}/${currentReview.nct}.json，内容 {"label":"类别代码","confidence":"high|medium|low","reason":"一句话"}（已存在就覆盖）。`
+                    : ''
+                  const text = `请查阅 ClinicalTrials.gov 上 ${currentReview.nct} 这个试验，判断主要研究疾病属于 24 类中的哪一类。模型初判是 ${hit.label}（置信度 ${pct(hit.confidence)}）。请给类别中文名+代码、依据和把握度；证据不足就说「两可」。${fileHint}`
                   try { await sendToBackground(text) } catch { /* 后台会话不可用 */ }
                 },
-              }, t('reviewAgent'))))) : null
+              }, t('reviewAgent')),
+              bgId ? h('button', { type: 'button', style: S.secondary, onClick: openBackground }, t('openBg')) : null))) : null
 
       return h('div', { style: S.wrap },
         h('div', { style: S.row }, h('span', { style: S.sectionTitle }, t('singleTitle'))),
@@ -849,7 +945,8 @@ window.__ModuleLoader__.load({
             disabled: predicting || sending,
             onClick: engine === 'agent' ? askAgent : runModel,
           }, predicting ? t('modelBusy') : (sending ? t('agentBusy') : t('lookup'))),
-          h('button', { type: 'button', style: S.secondary, onClick: openPage }, t('openPage'))),
+          h('button', { type: 'button', style: S.secondary, onClick: openPage }, t('openPage')),
+          bgId ? h('button', { type: 'button', style: S.secondary, onClick: openBackground }, t('openBg')) : null),
         engine === 'agent' ? h('div', { style: S.hint }, t('bgHint')) : null,
         loadingStudy ? h('div', { style: S.meta }, t('loadingStudy')) : null,
         status ? h('div', { style: status.kind === 'ok' ? S.ok : S.err }, status.text) : null,
@@ -908,7 +1005,7 @@ window.__ModuleLoader__.load({
     }
 
     return {
-      inject: ['slots', 'locale', 'sidebarRight', 'sidebarRightTabs', 'sessions'],
+      inject: ['slots', 'locale', 'sidebarRight', 'sidebarRightTabs', 'sessions', 'uiWorkspace'],
       apply,
     }
   },

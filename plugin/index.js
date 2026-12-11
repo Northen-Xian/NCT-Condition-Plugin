@@ -7,7 +7,7 @@
  * 浏览器不能跨域读 ClinicalTrials.gov，也不能起 Python；都由 Host 代劳。
  */
 import { execFile } from 'node:child_process'
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -308,6 +308,43 @@ export function apply(ctx, config) {
           ok: false,
           error: error?.code === 'ENOENT' ? `找不到 Python：${cfg.pythonExe}` : last.slice(0, 400),
         })
+      }
+    },
+  }))
+
+  const answerDir = path.join(HERE, 'answers')
+  mkdir(answerDir, { recursive: true }).catch(() => {})
+
+  disposers.push(ctx.webServer.register({
+    kind: 'exact',
+    path: '/ct-lookup/answer-dir',
+    handler: async (req, res) => {
+      if (rejected(req, res)) return
+      sendJson(res, 200, { ok: true, data: { dir: answerDir } })
+    },
+  }))
+
+  disposers.push(ctx.webServer.register({
+    kind: 'exact',
+    path: '/ct-lookup/answer',
+    handler: async (req, res) => {
+      if (rejected(req, res)) return
+      let nct = ''
+      try {
+        nct = new URL(req.url ?? '/', 'http://127.0.0.1').searchParams.get('nct')?.trim().toUpperCase() ?? ''
+      } catch {
+        nct = ''
+      }
+      if (!NCT_PATTERN.test(nct)) {
+        sendJson(res, 400, { ok: false, error: '无效的 NCT 编号' })
+        return
+      }
+      try {
+        const raw = await readFile(path.join(answerDir, `${nct}.json`), 'utf8')
+        const parsed = JSON.parse(raw)
+        sendJson(res, 200, { ok: true, data: parsed })
+      } catch {
+        sendJson(res, 200, { ok: true, data: null })
       }
     },
   }))
