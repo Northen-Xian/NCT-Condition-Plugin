@@ -12,7 +12,7 @@ window.__ModuleLoader__.load({
   factory(require) {
     const React = require('react')
     const h = React.createElement
-    const { useCallback, useMemo, useRef, useState } = React
+    const { useCallback, useEffect, useMemo, useRef, useState } = React
 
     const ID = '@local/clinical-trial-lookup'
     const KIND = 'ct-lookup'
@@ -69,6 +69,17 @@ window.__ModuleLoader__.load({
         routeAudit: '抽检',
         routeHint: '低于 0.8 自动进复核；高置信度里按 4% 随机抽检。',
         lowConfHint: '置信度低于 0.8，建议人工复核。',
+        reviewBtn: '复核',
+        reviewTitle: '复核',
+        reviewEmpty: '没有待复核的条目。',
+        reviewDone: '全部复核完成。',
+        reviewLeft: '剩余',
+        finalLabel: '最终类别',
+        noteLabel: '备注（可选）',
+        saveNext: '保存并下一条',
+        skip: '跳过',
+        reviewAgent: '让智能体看',
+        collapse: '收起',
         clear: '清空',
         hint: '智能体查阅走后台会话，不会出现在当前对话里。',
         batchHint: 'CSV 需要 Nct 列；有 brief_title / conditions / Interventions_treatment / primary_outcomes_clean 更好。',
@@ -117,6 +128,17 @@ window.__ModuleLoader__.load({
         routeAudit: 'audit',
         routeHint: 'Below 0.8 goes to review; 4% of the high-confidence rows are sampled for audit.',
         lowConfHint: 'Confidence below 0.8 — a human should review this one.',
+        reviewBtn: 'Review',
+        reviewTitle: 'Review',
+        reviewEmpty: 'Nothing left to review.',
+        reviewDone: 'Review complete.',
+        reviewLeft: 'left',
+        finalLabel: 'Final class',
+        noteLabel: 'Note (optional)',
+        saveNext: 'Save and next',
+        skip: 'Skip',
+        reviewAgent: 'Ask the agent',
+        collapse: 'Collapse',
         clear: 'Clear',
         hint: 'Agent lookups run in a background session; the current conversation stays clean.',
         batchHint: 'The CSV needs an Nct column; brief_title / conditions / Interventions_treatment / primary_outcomes_clean are used when present.',
@@ -135,6 +157,10 @@ window.__ModuleLoader__.load({
         width: '100%', boxSizing: 'border-box', border: '1px solid var(--dsw-alias-border-l2)',
         borderRadius: '6px', background: 'var(--dsw-alias-bg-layer-1)', color: 'inherit',
         padding: '6px 8px', fontSize: '12.5px', fontFamily: 'inherit', outline: 'none',
+      },
+      select: {
+        border: '1px solid var(--dsw-alias-border-l2)', background: 'var(--dsw-alias-bg-layer-2)',
+        color: 'inherit', borderRadius: '6px', padding: '4px 6px', fontSize: '12.5px', fontFamily: 'inherit',
       },
       row: { display: 'flex', gap: '6px', flexWrap: 'wrap', alignItems: 'center' },
       primary: {
@@ -190,6 +216,17 @@ window.__ModuleLoader__.load({
     const BG_KEY = 'ct-lookup-bg-session'
     const CONF_THRESHOLD = 0.8
     const AUDIT_RATE = 0.04
+
+    const CLASSES = [
+      ['C01', '感染性疾病'], ['C04', '肿瘤'], ['C05', '肌肉骨骼疾病'], ['C06', '消化系统疾病'],
+      ['C07', '口腔颌面疾病'], ['C08', '呼吸道疾病'], ['C09', '耳鼻喉疾病'], ['C10', '神经系统疾病'],
+      ['C11', '眼科疾病'], ['C12', '泌尿生殖疾病'], ['C14', '心血管疾病'], ['C15', '血液和淋巴疾病'],
+      ['C16', '先天性、遗传性及新生儿疾病'], ['C17', '皮肤和结缔组织疾病'], ['C18', '营养和代谢疾病'],
+      ['C19', '内分泌系统疾病'], ['C20', '免疫系统疾病'], ['C21', '环境源疾病'],
+      ['C23', '病理状况、体征和症状'], ['C24', '职业病'], ['C25', '化学诱导疾病'], ['C26', '创伤和损伤'],
+      ['MENT', '心理疾病'], ['NONDIS', '非疾病'],
+    ]
+    const CLASS_NAME = Object.fromEntries(CLASSES)
 
     /** 稳定的哈希抽样：同一份名单每次抽到同一批，便于复核和复现。 */
     const stableHash = (value) => {
@@ -291,6 +328,12 @@ window.__ModuleLoader__.load({
       const [batch, setBatch] = useState({ fileName: '', rows: [], results: {}, sent: 0 })
       const [batchBusy, setBatchBusy] = useState(false)
       const [batchStatus, setBatchStatus] = useState(null)
+      const [reviewMode, setReviewMode] = useState(false)
+      const [decisions, setDecisions] = useState({})
+      const [reviewStudy, setReviewStudy] = useState(null)
+      const [reviewDraft, setReviewDraft] = useState('')
+      const [reviewNote, setReviewNote] = useState('')
+      const [reviewBusy, setReviewBusy] = useState(false)
       const fileRef = useRef(null)
       const bgRef = useRef(null)
 
@@ -521,7 +564,7 @@ window.__ModuleLoader__.load({
 
       const exportCsv = useCallback(() => {
         if (batch.rows.length === 0) return
-        const header = ['nct_id', 'model_label', 'model_name', 'confidence', 'route', 'top3', 'conditions']
+        const header = ['nct_id', 'model_label', 'model_name', 'confidence', 'route', 'top3', 'conditions', 'human_label', 'human_note', 'reviewed_at']
         const lines = batch.rows.map((row) => {
           const hit = batch.results[row.nct]
           const values = [
@@ -532,6 +575,9 @@ window.__ModuleLoader__.load({
             routeOf(row.nct, hit),
             (hit?.top3 ?? []).map((item) => `${item.code}:${item.prob.toFixed(4)}`).join(';'),
             row.conditions,
+            decisions[row.nct]?.label ?? '',
+            decisions[row.nct]?.note ?? '',
+            decisions[row.nct]?.at ?? '',
           ]
           return values.map((value) => (/[",\n]/.test(String(value)) ? `"${String(value).replaceAll('"', '""')}"` : value)).join(',')
         })
@@ -593,6 +639,51 @@ window.__ModuleLoader__.load({
         return h('span', { style: { ...S.meta, color, minWidth: '44px' } }, label)
       }
 
+      const [skipped, setSkipped] = useState({})
+      const pending = useMemo(() => {
+        const list = batch.rows.filter((row) => {
+          const hit = batch.results[row.nct]
+          if (!hit || decisions[row.nct] || skipped[row.nct]) return false
+          const route = routeOf(row.nct, hit)
+          return route === 'review' || route === 'audit'
+        })
+        return list.sort((a, b) => (batch.results[a.nct].confidence ?? 1) - (batch.results[b.nct].confidence ?? 1))
+      }, [batch.rows, batch.results, decisions, skipped])
+
+      const currentReview = reviewMode && pending.length > 0 ? pending[0] : null
+      const currentReviewKey = currentReview ? currentReview.nct : null
+
+      useEffect(() => {
+        if (!currentReviewKey) {
+          setReviewStudy(null)
+          return undefined
+        }
+        let alive = true
+        setReviewBusy(true)
+        fetch(`${ROUTE}/study?nct=${encodeURIComponent(currentReviewKey)}`)
+          .then((response) => response.json())
+          .then((payload) => {
+            if (alive && payload && payload.ok) setReviewStudy(payload.data)
+          })
+          .catch(() => { /* 卡片仍显示模型信息 */ })
+          .finally(() => {
+            if (alive) setReviewBusy(false)
+          })
+        return () => {
+          alive = false
+        }
+      }, [currentReviewKey])
+
+      const saveReview = useCallback(() => {
+        if (!currentReviewKey || reviewDraft === '') return
+        setDecisions((prev) => ({
+          ...prev,
+          [currentReviewKey]: { label: reviewDraft, note: reviewNote, at: new Date().toISOString() },
+        }))
+        setReviewDraft('')
+        setReviewNote('')
+      }, [currentReviewKey, reviewDraft, reviewNote])
+
       const batchCard = h('div', null,
         h('div', { style: S.row },
           h('span', { style: S.sectionTitle }, t('batchTitle')),
@@ -612,7 +703,16 @@ window.__ModuleLoader__.load({
           }, batchBusy
             ? t('batchBusy')
             : (engine === 'agent' && batch.sent > 0 ? t('runBatchNext') : t('runBatch'))),
-          h('button', { type: 'button', style: S.secondary, onClick: exportCsv, disabled: judged === 0 }, t('exportCsv'))) : null,
+          h('button', { type: 'button', style: S.secondary, onClick: exportCsv, disabled: judged === 0 }, t('exportCsv')),
+          judged > 0 ? h('button', {
+            type: 'button',
+            style: S.secondary,
+            onClick: () => {
+              setReviewMode(true)
+              setReviewDraft('')
+              setReviewNote('')
+            },
+          }, `${t('reviewBtn')}（${pending.length}）`) : null) : null,
         batch.rows.length > 0 ? h('div', { style: S.meta },
           `${t('judged')} ${judged} / ${batch.rows.length} · ${t('batchSent')} ${batch.sent} / ${batch.rows.length}`) : null,
         judged > 0 ? h('div', { style: S.row },
@@ -633,6 +733,74 @@ window.__ModuleLoader__.load({
               }, row.conditions || row.title || ''))
           })) : null,
         batch.rows.length > 200 ? h('div', { style: S.meta }, t('trunc')) : null)
+
+      const reviewCard = reviewMode ? h('div', { style: S.card },
+        h('div', { style: S.row },
+          h('span', { style: S.sectionTitle }, t('reviewTitle')),
+          h('span', { style: S.meta }, `${t('reviewLeft')} ${pending.length}`),
+          h('span', { style: { flex: '1 1 auto' } }),
+          h('button', {
+            type: 'button', style: S.secondary,
+            onClick: () => setReviewMode(false),
+          }, t('collapse'))),
+        !currentReview
+          ? h('div', { style: S.ok }, t('reviewDone'))
+          : h('div', null,
+            h('div', { style: S.row },
+              h('span', { style: S.mono }, currentReview.nct),
+              h('span', { style: S.meta },
+                `模型 ${batch.results[currentReview.nct].label} ${pct(batch.results[currentReview.nct].confidence)}`)),
+            reviewBusy ? h('div', { style: S.meta }, t('loadingStudy')) : null,
+            reviewStudy && reviewStudy.nctId === currentReview.nct ? h('div', null,
+              h('div', { style: { ...S.meta, marginTop: '4px' } }, reviewStudy.title),
+              h('div', { style: { margin: '4px 0' } },
+                reviewStudy.conditions.map((item) => h('span', { key: item, style: S.chip }, item))),
+              reviewStudy.meshes.length > 0 ? h('div', { style: { marginBottom: '4px' } },
+                reviewStudy.meshes.map((item) => h('span', { key: item.id || item.term, style: S.chip }, item.term))) : null,
+              reviewStudy.summary ? h('div', { style: S.summary }, reviewStudy.summary.slice(0, 220)) : null) : null,
+            h('div', { style: { ...S.row, marginTop: '6px' } },
+              h('span', { style: S.meta }, t('finalLabel')),
+              h('select', {
+                style: S.select,
+                value: reviewDraft,
+                onChange: (event) => setReviewDraft(event.target.value),
+              }, h('option', { value: '' }, '—'),
+              CLASSES.map(([code, name]) => h('option', { key: code, value: code }, `${code} ${name}`)))),
+            h('input', {
+              style: { ...S.input, marginTop: '4px' },
+              value: reviewNote,
+              placeholder: t('noteLabel'),
+              onChange: (event) => setReviewNote(event.target.value),
+            }),
+            h('div', { style: { ...S.row, marginTop: '6px' } },
+              h('button', {
+                type: 'button',
+                style: reviewDraft === '' ? { ...S.primary, ...S.busy } : S.primary,
+                disabled: reviewDraft === '',
+                onClick: saveReview,
+              }, t('saveNext')),
+              h('button', {
+                type: 'button', style: S.secondary,
+                onClick: () => {
+                  setSkipped((prev) => ({ ...prev, [currentReview.nct]: true }))
+                  setReviewDraft('')
+                  setReviewNote('')
+                },
+              }, t('skip')),
+              h('button', {
+                type: 'button', style: S.secondary,
+                onClick: () => {
+                  try { window.open(studyUrl(currentReview.nct), '_blank', 'noopener,noreferrer') } catch { /* 弹窗被拦 */ }
+                },
+              }, t('openPage')),
+              h('button', {
+                type: 'button', style: S.secondary,
+                onClick: async () => {
+                  const hit = batch.results[currentReview.nct]
+                  const text = `请查阅 ClinicalTrials.gov 上 ${currentReview.nct} 这个试验，判断主要研究疾病属于 24 类中的哪一类。模型初判是 ${hit.label}（置信度 ${pct(hit.confidence)}）。请给类别中文名+代码、依据和把握度；证据不足就说「两可」。`
+                  try { await sendToBackground(text) } catch { /* 后台会话不可用 */ }
+                },
+              }, t('reviewAgent'))))) : null
 
       return h('div', { style: S.wrap },
         h('div', { style: S.row }, h('span', { style: S.sectionTitle }, t('singleTitle'))),
@@ -671,6 +839,7 @@ window.__ModuleLoader__.load({
         status ? h('div', { style: status.kind === 'ok' ? S.ok : S.err }, status.text) : null,
         studyCard,
         modelCard,
+        reviewCard,
         h('div', { style: S.divider }),
         batchCard,
         h('div', { style: S.hint }, t('hint')),

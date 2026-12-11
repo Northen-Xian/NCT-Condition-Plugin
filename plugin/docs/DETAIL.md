@@ -33,9 +33,19 @@ Enter 等同「查阅」（按当前引擎）。
    - `auto` 自动：其余直接采纳。测试集上约 87.7%，错率 3.3%。
    抽检是估计用途，不是抓错：4% 抽样只能把自动档错率估到 ±1.6pp（95% CI），
    抓不到其余约 96% 的高置信错误。同一份名单每次抽到同一批，便于复现。
-4. **导出结果 CSV**：`nct_id, model_label, model_name, confidence, route, top3, conditions`
+4. **导出结果 CSV**：`nct_id, model_label, model_name, confidence, route, top3, conditions, human_label, human_note, reviewed_at`
    （智能体引擎下模型列为空）。
 5. 表格只显示前 200 行，导出是全部。
+
+## 复核
+
+批量跑完模型后，点 **复核（N）** 进入逐条复核：
+
+- 待复核队列 = `review` + `audit` 两档，按置信度从低到高排；
+- 卡片显示 NCT、模型初判与置信度、官方条件 / MeSH / 摘要；
+- 选 **最终类别**（24 类），可填备注，点 **保存并下一条**；
+- **跳过** 先放着；**打开页面** 看原文；**让智能体看** 发到后台会话拿第二意见（不自动采纳）；
+- 复核结果写回导出 CSV 的 `human_label / human_note / reviewed_at`，模型原判保留在 `model_label`，两者不覆盖。
 
 批量只用一个引擎，切换上方的 **模型 / 智能体** 单选即可，不会同时跑两套。
 
