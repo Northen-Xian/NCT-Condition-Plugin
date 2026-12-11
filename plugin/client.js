@@ -329,7 +329,14 @@ window.__ModuleLoader__.load({
       const [batchBusy, setBatchBusy] = useState(false)
       const [batchStatus, setBatchStatus] = useState(null)
       const [reviewMode, setReviewMode] = useState(false)
-      const [decisions, setDecisions] = useState({})
+      const [decisions, setDecisions] = useState(() => {
+        try {
+          const raw = typeof localStorage !== 'undefined' ? localStorage.getItem('ct-lookup-decisions') : null
+          return raw ? JSON.parse(raw) : {}
+        } catch {
+          return {}
+        }
+      })
       const [reviewStudy, setReviewStudy] = useState(null)
       const [reviewDraft, setReviewDraft] = useState('')
       const [reviewNote, setReviewNote] = useState('')
@@ -683,6 +690,15 @@ window.__ModuleLoader__.load({
         setReviewDraft('')
         setReviewNote('')
       }, [currentReviewKey, reviewDraft, reviewNote])
+
+      // 复核进度存本机，刷新或切页不丢；导出 CSV 才是最终留档。
+      useEffect(() => {
+        try {
+          if (typeof localStorage !== 'undefined') localStorage.setItem('ct-lookup-decisions', JSON.stringify(decisions))
+        } catch {
+          /* 配额或隐私模式失败时忽略 */
+        }
+      }, [decisions])
 
       const batchCard = h('div', null,
         h('div', { style: S.row },
