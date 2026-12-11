@@ -371,6 +371,28 @@ window.__ModuleLoader__.load({
         return answerDirRef.current
       }, [])
 
+      /** 一次判定的提示词：证据全部内联，禁止联网，只允许写文件。 */
+      const buildJudgePrompt = useCallback((id, data, dir, modelHint) => {
+        const lines = data ? [
+          `条件：${data.conditions.join(' | ') || '—'}`,
+          `MeSH：${data.meshes.map((item) => item.term).join('; ') || '无'}`,
+          `干预：${data.interventions.join('; ') || '—'}`,
+          `主要结局：${data.outcomes.join('; ') || '—'}`,
+          `分期/入组/状态：${(data.phases ?? []).join('/') || '—'} / n=${data.enrollment ?? '—'} / ${data.status}`,
+          `摘要：${(data.summary || '').slice(0, 400) || '—'}`,
+        ].join('\n') : ''
+        const hint = modelHint ? `\n模型初判：${modelHint}。你可以同意或不同意，但必须自己判断。` : ''
+        const file = dir
+          ? `\n最后把同一行 JSON 写入 ${dir}/${id}.json（只允许用写文件工具，不要联网）。`
+          : ''
+        return `你是临床试验分类助手。不要联网检索、不要调用 web 工具，只根据下面给出的官方登记信息判断，必须给出结论。
+
+${lines}${hint}
+
+判断这个试验的主要研究疾病属于 24 个疾病大类中的哪一类。只输出一行 JSON，不要解释：
+{"label":"类别代码","confidence":"high|medium|low","reason":"不超过30字"}${file}`
+      }, [])
+
       /** 把请求发到一个专用后台会话：当前对话里不会出现任何消息。 */
       const sendToBackground = useCallback(async (text) => {
         const sessions = ctxRef?.sessions
@@ -416,6 +438,17 @@ window.__ModuleLoader__.load({
           /* 导航失败时退回侧栏手动找 */
         }
       }, [bgId])
+
+      // 面板打开时预热后台会话，避免第一次点「让智能体看」再等冷启动。
+      useEffect(() => {
+        const id = bgRef.current || bgId
+        if (!id || !ctxRef?.sessions?.using) return
+        try {
+          ctxRef.sessions.using(id, { source: 'controllerOperation' }, async (ref) => { await ref.ready }).catch(() => {})
+        } catch {
+          /* 会话已被删除等情况忽略 */
+        }
+      }, [])
 
       const loadStudy = useCallback(async (value) => {
         setLoadingStudy(true)
@@ -478,19 +511,8 @@ window.__ModuleLoader__.load({
         try {
           const id = value.toUpperCase()
           const data = study ?? (await loadStudy(id))
-          const block = data
-            ? [
-              `官方条件：${data.conditions.join(' | ') || '—'}`,
-              `MeSH：${data.meshes.map((item) => item.term).join('; ') || '无'}`,
-              `干预：${data.interventions.join('; ') || '—'}`,
-              `摘要：${(data.summary || '').slice(0, 400) || '—'}`,
-            ].join('\n')
-            : ''
           const dir = await ensureAnswerDir()
-          const fileHint = dir
-            ? `\n\n另外请把结论写成 JSON 文件：${dir}/${id}.json，内容 {"label":"类别代码","confidence":"high|medium|low","reason":"一句话"}（已存在就覆盖）。`
-            : ''
-          const text = `请查阅 ClinicalTrials.gov 上 ${id} 这个试验，判断它的主要研究疾病属于 24 个疾病大类中的哪一类。\n\n${block}\n\n请先给类别中文名和代码，再说明依据（引用具体 MeSH 词或摘要原句）和把握度（高/中/低）；证据不足就给「两可」并说明缺什么。${fileHint}`
+          const text = buildJudgePrompt(id, data, dir)
           const result = await sendToBackground(text)
           if (result && result.ok === false) throw new Error(result.error?.message ?? 'prompt rejected')
           setStatus({ kind: 'ok', text: t('sentBg') })
@@ -750,7 +772,7 @@ window.__ModuleLoader__.load({
         const timer = setInterval(() => {
           if (stopped) clearInterval(timer)
           else check()
-        }, 4000)
+        }, 2000)
         return () => {
           alive = false
           clearInterval(timer)
@@ -905,10 +927,7 @@ window.__ModuleLoader__.load({
                 onClick: async () => {
                   const hit = batch.results[currentReview.nct]
                   const dir = await ensureAnswerDir()
-                  const fileHint = dir
-                    ? `\n\n另外请把结论写成 JSON 文件：${dir}/${currentReview.nct}.json，内容 {"label":"类别代码","confidence":"high|medium|low","reason":"一句话"}（已存在就覆盖）。`
-                    : ''
-                  const text = `请查阅 ClinicalTrials.gov 上 ${currentReview.nct} 这个试验，判断主要研究疾病属于 24 类中的哪一类。模型初判是 ${hit.label}（置信度 ${pct(hit.confidence)}）。请给类别中文名+代码、依据和把握度；证据不足就说「两可」。${fileHint}`
+                  const text = buildJudgePrompt(currentReview.nct, reviewStudy, dir, `${hit.label}（置信度 ${pct(hit.confidence)}）`)
                   try { await sendToBackground(text) } catch { /* 后台会话不可用 */ }
                 },
               }, t('reviewAgent')),
