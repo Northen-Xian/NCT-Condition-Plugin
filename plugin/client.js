@@ -73,6 +73,11 @@ window.__ModuleLoader__.load({
         autoBtn: '全自动校正',
         autoRunning: '校正中…',
         autoTitle: '智能体校正结果',
+        resultsTitle: '结果',
+        sourceHuman: '人工',
+        sourceAgent: '智能体',
+        saveFile: '保存到文件',
+        finalLabelCol: '最终',
         agentCol: '智能体',
         differs: '与模型不一致',
         reviewTitle: '复核',
@@ -142,6 +147,11 @@ window.__ModuleLoader__.load({
         autoBtn: 'Auto-correct',
         autoRunning: 'Correcting…',
         autoTitle: 'Agent correction results',
+        resultsTitle: 'Results',
+        sourceHuman: 'Human',
+        sourceAgent: 'Agent',
+        saveFile: 'Save to file',
+        finalLabelCol: 'Final',
         agentCol: 'Agent',
         differs: 'differs from model',
         reviewTitle: 'Review',
@@ -365,7 +375,15 @@ window.__ModuleLoader__.load({
         try { return (typeof localStorage !== 'undefined' && localStorage.getItem(BG_KEY)) || '' } catch { return '' }
       })
       const [agentAnswer, setAgentAnswer] = useState(null)
-      const [agentResults, setAgentResults] = useState({})
+      const [agentResults, setAgentResults] = useState(() => {
+        try {
+          const raw = typeof localStorage !== 'undefined' ? localStorage.getItem('ct-lookup-agent-results') : null
+          return raw ? JSON.parse(raw) : {}
+        } catch {
+          return {}
+        }
+      })
+      const [savedPath, setSavedPath] = useState('')
       const [auto, setAuto] = useState({ running: false, done: 0, total: 0, message: '' })
       const answerDirRef = useRef('')
       const fileRef = useRef(null)
@@ -793,36 +811,65 @@ ${blocks}`
         }
       }, [batch, sessionId])
 
-      const exportCsv = useCallback(() => {
-        if (batch.rows.length === 0) return
-        const header = ['nct_id', 'model_label', 'model_name', 'confidence', 'route', 'top3', 'conditions', 'human_label', 'human_note', 'reviewed_at', 'agent_label', 'agent_confidence', 'agent_reason']
+      const buildCsv = useCallback(() => {
+        if (batch.rows.length === 0) return ''
+        const header = ['nct_id', 'model_label', 'model_name', 'confidence', 'route', 'final_label', 'top3', 'conditions', 'human_label', 'human_note', 'reviewed_at', 'agent_label', 'agent_confidence', 'agent_reason']
         const lines = batch.rows.map((row) => {
           const hit = batch.results[row.nct]
+          const human = decisions[row.nct]?.label ?? ''
+          const agent = agentResults[row.nct]?.label ?? ''
+          const final = human || agent || hit?.label || ''
           const values = [
             row.nct,
             hit?.label ?? '',
             hit?.name ?? '',
             typeof hit?.confidence === 'number' ? hit.confidence.toFixed(6) : '',
             routeOf(row.nct, hit),
+            final,
             (hit?.top3 ?? []).map((item) => `${item.code}:${item.prob.toFixed(4)}`).join(';'),
             row.conditions,
-            decisions[row.nct]?.label ?? '',
+            human,
             decisions[row.nct]?.note ?? '',
             decisions[row.nct]?.at ?? '',
-            agentResults[row.nct]?.label ?? '',
+            agent,
             agentResults[row.nct]?.confidence ?? '',
             agentResults[row.nct]?.reason ?? '',
           ]
           return values.map((value) => (/[",\n]/.test(String(value)) ? `"${String(value).replaceAll('"', '""')}"` : value)).join(',')
         })
-        const blob = new Blob([`\uFEFF${[header.join(','), ...lines].join('\n')}\n`], { type: 'text/csv;charset=utf-8' })
+        return `\uFEFF${[header.join(','), ...lines].join('\n')}\n`
+      }, [batch.rows, batch.results, decisions, agentResults])
+
+      const exportCsv = useCallback(() => {
+        const csv = buildCsv()
+        if (!csv) return
+        const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' })
         const url = URL.createObjectURL(blob)
         const link = document.createElement('a')
         link.href = url
         link.download = `ct_lookup_${Date.now()}.csv`
         link.click()
         setTimeout(() => URL.revokeObjectURL(url), 4000)
-      }, [batch, decisions, agentResults])
+      }, [buildCsv])
+
+      /** 直接把结果写成磁盘文件，路径显示在面板上，不依赖浏览器下载。 */
+      const saveResults = useCallback(async () => {
+        const csv = buildCsv()
+        if (!csv) return
+        setSavedPath('保存中…')
+        try {
+          const response = await fetch(`${ROUTE}/save-results`, {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ csv }),
+          })
+          const payload = await response.json()
+          if (!payload.ok) throw new Error(payload.error || `HTTP ${response.status}`)
+          setSavedPath(payload.data.path)
+        } catch (cause) {
+          setSavedPath(`${t('failed')}${cause?.message ?? cause}`)
+        }
+      }, [buildCsv])
 
       const studyCard = study ? h('div', { style: S.card },
         h('div', { style: S.cardTitle }, t('studyTitle')),
@@ -960,6 +1007,15 @@ ${blocks}`
         }
       }, [decisions])
 
+      // 智能体校正结果也存本机，刷新后仍能在面板里看到。
+      useEffect(() => {
+        try {
+          if (typeof localStorage !== 'undefined') localStorage.setItem('ct-lookup-agent-results', JSON.stringify(agentResults))
+        } catch {
+          /* 忽略 */
+        }
+      }, [agentResults])
+
       const batchCard = h('div', null,
         h('div', { style: S.row },
           h('span', { style: S.sectionTitle }, t('batchTitle')),
@@ -985,7 +1041,8 @@ ${blocks}`
           }, batchBusy
             ? t('batchBusy')
             : (engine === 'agent' && batch.sent > 0 ? t('runBatchNext') : t('runBatch'))),
-          h('button', { type: 'button', style: S.secondary, onClick: exportCsv, disabled: judged === 0 }, t('exportCsv')),
+          h('button', { type: 'button', style: S.secondary, onClick: exportCsv, disabled: batch.rows.length === 0 }, t('exportCsv')),
+          h('button', { type: 'button', style: S.secondary, onClick: saveResults, disabled: batch.rows.length === 0 }, t('saveFile')),
           judged > 0 ? h('button', {
             type: 'button',
             style: S.secondary,
@@ -999,26 +1056,29 @@ ${blocks}`
           `${t('judged')} ${judged} / ${batch.rows.length} · ${t('batchSent')} ${batch.sent} / ${batch.rows.length}`) : null,
         auto.running || auto.total > 0 ? h('div', { style: { ...S.meta, color: 'var(--dsw-alias-brand-primary)' } },
           `${auto.done} / ${auto.total} · ${auto.message}`) : null,
-        Object.keys(agentResults).length > 0 ? h('div', { style: { marginTop: '4px' } },
-          h('div', { style: S.cardTitle }, `${t('autoTitle')} · ${Object.keys(agentResults).length}`),
+        Object.keys(decisions).length + Object.keys(agentResults).length > 0 ? h('div', { style: { marginTop: '4px' } },
+          h('div', { style: S.cardTitle },
+            `${t('resultsTitle')} · ${t('sourceHuman')} ${Object.keys(decisions).length} · ${t('sourceAgent')} ${Object.keys(agentResults).length}`),
           h('div', { style: S.list },
-            batch.rows.filter((row) => agentResults[row.nct]).slice(0, 200).map((row) => {
+            batch.rows.filter((row) => decisions[row.nct] || agentResults[row.nct]).slice(0, 200).map((row) => {
               const hit = batch.results[row.nct]
-              const answer = agentResults[row.nct]
-              const differs = hit && answer.label && answer.label !== hit.label
+              const human = decisions[row.nct]?.label
+              const agent = agentResults[row.nct]?.label
+              const final = human || agent || hit?.label || '—'
+              const source = human ? t('sourceHuman') : t('sourceAgent')
+              const differs = hit && final && final !== hit.label
               return h('div', { key: row.nct, style: S.item },
                 h('span', { style: S.mono }, row.nct),
-                h('span', { style: { color: 'var(--dsw-alias-label-secondary)' } }, hit ? `${hit.label} ${pct(hit.confidence)}` : '—'),
+                h('span', { style: { color: 'var(--dsw-alias-label-secondary)' } }, hit ? `${hit.label}` : '—'),
                 h('span', {
                   style: {
                     color: differs ? 'var(--dsw-alias-state-warn-primary)' : 'var(--dsw-alias-label-primary)',
                     fontWeight: differs ? 600 : 400,
                   },
-                }, `→ ${answer.label ?? '—'}${differs ? ' *' : ''}`),
-                h('span', {
-                  style: { ...S.meta, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' },
-                }, answer.reason ?? ''))
-            }))) : null,
+                }, `→ ${final}${differs ? ' *' : ''}`),
+                h('span', { style: S.meta }, source))
+            })),
+          savedPath ? h('div', { style: { ...S.meta, marginTop: '4px', wordBreak: 'break-all' } }, savedPath) : null) : null,
         judged > 0 ? h('div', { style: S.row },
           h('span', { style: { ...S.meta, color: 'var(--dsw-alias-label-tertiary)' } }, `${t('routeAuto')} ${routeCounts.auto}`),
           h('span', { style: { ...S.meta, color: 'var(--dsw-alias-state-warn-primary)' } }, `${t('routeReview')} ${routeCounts.review}`),

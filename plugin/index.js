@@ -313,7 +313,9 @@ export function apply(ctx, config) {
   }))
 
   const answerDir = path.join(HERE, 'answers')
+  const resultsDir = path.join(HERE, 'results')
   mkdir(answerDir, { recursive: true }).catch(() => {})
+  mkdir(resultsDir, { recursive: true }).catch(() => {})
 
   disposers.push(ctx.webServer.register({
     kind: 'exact',
@@ -369,6 +371,39 @@ export function apply(ctx, config) {
         sendJson(res, 200, { ok: true, data: JSON.parse(raw) })
       } catch {
         sendJson(res, 200, { ok: true, data: null })
+      }
+    },
+  }))
+
+  disposers.push(ctx.webServer.register({
+    kind: 'exact',
+    path: '/ct-lookup/save-results',
+    handler: async (req, res) => {
+      if (rejected(req, res)) return
+      if (req.method !== 'POST') {
+        res.writeHead(405, { Allow: 'POST' })
+        res.end()
+        return
+      }
+      let payload
+      try {
+        payload = JSON.parse(await readBody(req, 32 * 1024 * 1024))
+      } catch (error) {
+        sendJson(res, 400, { ok: false, error: `请求体不是合法 JSON：${error?.message ?? error}` })
+        return
+      }
+      const csv = typeof payload?.csv === 'string' ? payload.csv : ''
+      if (csv.length === 0) {
+        sendJson(res, 400, { ok: false, error: 'csv 为空' })
+        return
+      }
+      const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19)
+      const file = path.join(resultsDir, `results_${stamp}.csv`)
+      try {
+        await writeFile(file, csv, 'utf8')
+        sendJson(res, 200, { ok: true, data: { path: file } })
+      } catch (error) {
+        sendJson(res, 500, { ok: false, error: `写文件失败：${error?.message ?? error}` })
       }
     },
   }))

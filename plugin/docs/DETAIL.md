@@ -54,6 +54,20 @@ Enter 等同「查阅」（按当前引擎）。
 > 速度：后台会话会尝试切到低推理档（`reasoningEffort: low`）；切换失败就沿用默认。
 > 每批 25 条是为了在准确率和等待时间之间取平衡。
 
+## 结果
+
+面板底部常驻 **结果** 区，不依赖后台会话：
+
+- 标题显示 `人工 N · 智能体 M`；
+- 列表逐条显示 `NCT · 模型类别 → 最终类别（人工优先，其次智能体）· 来源`，不一致的用 `*` 高亮；
+- 人工复核和智能体校正都存浏览器本地，刷新、切走再回来的结果都在；
+- 两个出口：
+  - **导出结果 CSV**：浏览器下载；
+  - **保存到文件**：Host 直接写到插件目录的 `results/results_<时间>.csv`，面板上显示完整路径，可以直接用 Excel 打开。
+
+导出列：`nct_id, model_label, model_name, confidence, route, final_label, top3, conditions, human_label, human_note, reviewed_at, agent_label, agent_confidence, agent_reason`。
+`final_label` 就是"人工优先、其次智能体、最后模型"的合成结果。
+
 ## 复核
 
 批量跑完模型后，点 **复核（N）** 进入逐条复核：
