@@ -70,6 +70,11 @@ window.__ModuleLoader__.load({
         routeHint: '低于 0.8 自动进复核；高置信度里按 4% 随机抽检。',
         lowConfHint: '置信度低于 0.8，建议人工复核。',
         reviewBtn: '复核',
+        autoBtn: '全自动校正',
+        autoRunning: '校正中…',
+        autoTitle: '智能体校正结果',
+        agentCol: '智能体',
+        differs: '与模型不一致',
         reviewTitle: '复核',
         reviewEmpty: '没有待复核的条目。',
         reviewDone: '全部复核完成。',
@@ -134,6 +139,11 @@ window.__ModuleLoader__.load({
         routeHint: 'Below 0.8 goes to review; 4% of the high-confidence rows are sampled for audit.',
         lowConfHint: 'Confidence below 0.8 — a human should review this one.',
         reviewBtn: 'Review',
+        autoBtn: 'Auto-correct',
+        autoRunning: 'Correcting…',
+        autoTitle: 'Agent correction results',
+        agentCol: 'Agent',
+        differs: 'differs from model',
         reviewTitle: 'Review',
         reviewEmpty: 'Nothing left to review.',
         reviewDone: 'Review complete.',
@@ -355,6 +365,8 @@ window.__ModuleLoader__.load({
         try { return (typeof localStorage !== 'undefined' && localStorage.getItem(BG_KEY)) || '' } catch { return '' }
       })
       const [agentAnswer, setAgentAnswer] = useState(null)
+      const [agentResults, setAgentResults] = useState({})
+      const [auto, setAuto] = useState({ running: false, done: 0, total: 0, message: '' })
       const answerDirRef = useRef('')
       const fileRef = useRef(null)
       const bgRef = useRef(null)
@@ -393,41 +405,186 @@ ${lines}${hint}
 {"label":"类别代码","confidence":"high|medium|low","reason":"不超过30字"}${file}`
       }, [])
 
-      /** 把请求发到一个专用后台会话：当前对话里不会出现任何消息。 */
-      const sendToBackground = useCallback(async (text) => {
+      /** 取得（必要时创建）后台会话的 id。 */
+      const ensureBackgroundId = useCallback(async () => {
         const sessions = ctxRef?.sessions
         if (!sessions || typeof sessions.create !== 'function') throw new Error(t('noSession'))
-        const deliver = (id) => sessions.using(id, { source: 'controllerOperation' }, async (ref) => {
-          const binding = await ref.ready
-          return binding.session.prompt([{ type: 'text', text }], 'queue')
-        })
-        let id = bgRef.current || (typeof localStorage !== 'undefined' ? localStorage.getItem(BG_KEY) : null)
-        if (id) {
-          try {
-            return await deliver(id)
-          } catch {
-            /* 后台会话可能已被删除，下面重建 */
-          }
-        }
-        id = await sessions.create({})
-        bgRef.current = id
-        setBgId(id)
+        const id = bgRef.current || (typeof localStorage !== 'undefined' ? localStorage.getItem(BG_KEY) : null)
+        if (id) return id
+        const created = await sessions.create({})
+        bgRef.current = created
+        setBgId(created)
         try {
-          if (typeof localStorage !== 'undefined') localStorage.setItem(BG_KEY, id)
+          if (typeof localStorage !== 'undefined') localStorage.setItem(BG_KEY, created)
         } catch {
           /* 存不了就只在本次生效 */
         }
         try { await sessions.refresh() } catch { /* 列表刷新失败不影响发送 */ }
         try {
-          await sessions.using(id, { source: 'controllerOperation' }, async (ref) => {
+          await sessions.using(created, { source: 'controllerOperation' }, async (ref) => {
             const binding = await ref.ready
             await binding.session.rename('临床试验查阅（后台）')
           })
         } catch {
           /* 改名失败不影响发送 */
         }
-        return deliver(id)
+        return created
       }, [])
+
+      /** 把请求发到一个专用后台会话：当前对话里不会出现任何消息。 */
+      const sendToBackground = useCallback(async (text) => {
+        const sessions = ctxRef?.sessions
+        if (!sessions) throw new Error(t('noSession'))
+        const deliver = (id) => sessions.using(id, { source: 'controllerOperation' }, async (ref) => {
+          const binding = await ref.ready
+          return binding.session.prompt([{ type: 'text', text }], 'queue')
+        })
+        const id = await ensureBackgroundId()
+        try {
+          return await deliver(id)
+        } catch {
+          /* 会话被删了就重建一次 */
+          bgRef.current = ''
+          try { localStorage.removeItem(BG_KEY) } catch { /* ignore */ }
+          const fresh = await ensureBackgroundId()
+          return deliver(fresh)
+        }
+      }, [ensureBackgroundId])
+
+      const fetchStudyData = useCallback(async (value) => {
+        try {
+          const response = await fetch(`${ROUTE}/study?nct=${encodeURIComponent(value)}`)
+          const payload = await response.json()
+          return payload && payload.ok ? payload.data : null
+        } catch {
+          return null
+        }
+      }, [])
+
+      const pollFile = useCallback(async (name, timeoutMs) => {
+        const started = Date.now()
+        while (Date.now() - started < timeoutMs) {
+          try {
+            const response = await fetch(`${ROUTE}/file?name=${encodeURIComponent(name)}`)
+            const payload = await response.json()
+            if (payload && payload.ok && payload.data) return payload.data
+          } catch {
+            /* 继续等 */
+          }
+          await new Promise((resolve) => setTimeout(resolve, 2000))
+        }
+        return null
+      }, [])
+
+      /** 把后台会话切到低推理强度，换取速度；失败就沿用默认。 */
+      const tuneBackground = useCallback(async (id) => {
+        try {
+          const remote = ctxRef?.remote?.session
+          const current = ctxRef?.sessions?.binding(sessionId)?.session
+          const selection = current?.projections?.faceOf('modelSelection')?.getSnapshot()
+          const provider = selection && selection.provider
+          const model = selection && selection.model
+          if (!remote || typeof remote.selectModel !== 'function' || !provider || !model) return false
+          await remote.selectModel({ sessionId: id, provider, model, reasoningEffort: 'low' })
+          return true
+        } catch {
+          return false
+        }
+      }, [sessionId])
+
+      const buildChunkPrompt = useCallback((cases, fileName, dir) => {
+        const blocks = cases.map((item, index) => {
+          const evidence = item.evidence || {}
+          const conditions = (evidence.conditions ?? []).join(' | ') || '—'
+          const mesh = (evidence.meshes ?? []).map((entry) => entry.term).join('; ') || '无'
+          const interventions = (evidence.interventions ?? []).join('; ') || '—'
+          const outcomes = (evidence.outcomes ?? []).join('; ') || '—'
+          const summary = (evidence.summary ?? '').slice(0, 180) || '—'
+          return `[${index + 1}] ${item.nct} | 条件: ${conditions} | MeSH: ${mesh} | 干预: ${interventions} | 结局: ${outcomes} | 摘要: ${summary}`
+        }).join('\n')
+        return `你是临床试验分类助手。不要联网、不要调用 web 工具，只根据下面给出的登记信息判断。逐个判断每个试验的主要研究疾病属于 24 个疾病大类中的哪一类。
+
+只输出一个 JSON 数组，不要解释、不要代码块：
+[{"nct":"NCT...","label":"类别代码","confidence":"high|medium|low","reason":"不超过30字"}]
+
+并把同一数组写入 ${dir}/${fileName}（只允许用写文件工具）。
+
+${blocks}`
+      }, [])
+
+      /** 一键：模型跑全量 → 自动分批交给智能体校正 → 结果汇总。 */
+      const runAuto = useCallback(async () => {
+        if (auto.running || batch.rows.length === 0) return
+        setAuto({ running: true, done: 0, total: 0, message: '模型跑全量…' })
+        let results = batch.results
+        if (Object.keys(results).length === 0) {
+          try {
+            const response = await fetch(`${ROUTE}/predict-batch`, {
+              method: 'POST',
+              headers: { 'content-type': 'application/json' },
+              body: JSON.stringify({
+                items: batch.rows.map((row) => ({
+                  title: row.title, conditions: row.conditions, interventions: row.interventions, outcomes: row.outcomes,
+                })),
+              }),
+            })
+            const payload = await response.json()
+            if (!payload.ok) throw new Error(payload.error || `HTTP ${response.status}`)
+            results = {}
+            ;(payload.data.predictions ?? []).forEach((item, position) => {
+              const row = batch.rows[position]
+              if (row) results[row.nct] = item
+            })
+            setBatch((prev) => ({ ...prev, results }))
+          } catch (cause) {
+            setAuto({ running: false, done: 0, total: 0, message: `模型失败：${cause?.message ?? cause}` })
+            return
+          }
+        }
+        const list = batch.rows.filter((row) => {
+          const hit = results[row.nct]
+          if (!hit || decisions[row.nct]) return false
+          const route = routeOf(row.nct, hit)
+          return route === 'review' || route === 'audit'
+        })
+        if (list.length === 0) {
+          setAuto({ running: false, done: 0, total: 0, message: '没有需要校正的条目' })
+          return
+        }
+        setAuto({ running: true, done: 0, total: list.length, message: '准备后台会话…' })
+        const dir = await ensureAnswerDir()
+        try {
+          const bg = await ensureBackgroundId()
+          const tuned = await tuneBackground(bg)
+          const merged = { ...agentResults }
+          const chunkSize = 25
+          for (let start = 0; start < list.length; start += chunkSize) {
+            const chunk = list.slice(start, start + chunkSize)
+            setAuto({
+              running: true,
+              done: start,
+              total: list.length,
+              message: `第 ${Math.floor(start / chunkSize) + 1} 批（${chunk.length} 条）${tuned ? ' · 低推理档' : ''}`,
+            })
+            const withEvidence = await Promise.all(chunk.map(async (row) => ({ nct: row.nct, evidence: await fetchStudyData(row.nct) })))
+            const fileName = `auto_${Date.now()}_${start}.json`
+            await sendToBackground(buildChunkPrompt(withEvidence, fileName, dir))
+            const data = await pollFile(fileName, 300000)
+            if (Array.isArray(data)) {
+              for (const item of data) {
+                if (item && item.nct) {
+                  merged[item.nct] = { label: item.label, confidence: item.confidence, reason: item.reason }
+                }
+              }
+            }
+            setAgentResults({ ...merged })
+            setAuto({ running: true, done: Math.min(start + chunkSize, list.length), total: list.length, message: '继续下一批…' })
+          }
+          setAuto({ running: false, done: list.length, total: list.length, message: '校正完成' })
+        } catch (cause) {
+          setAuto({ running: false, done: 0, total: list.length, message: `${t('failed')}${cause?.message ?? cause}` })
+        }
+      }, [auto.running, batch.rows, batch.results, decisions, agentResults, ensureAnswerDir, ensureBackgroundId, tuneBackground, fetchStudyData, pollFile, sendToBackground, buildChunkPrompt])
 
       const openBackground = useCallback(() => {
         const id = bgId || bgRef.current
@@ -604,8 +761,10 @@ ${lines}${hint}
           })
           setBatch((prev) => ({ ...prev, results }))
           setBatchStatus({ kind: 'ok', text: `${t('judged')} ${Object.keys(results).length} / ${batch.rows.length}` })
+          return results
         } catch (cause) {
           setBatchStatus({ kind: 'err', text: `${t('failed')}${cause?.message ?? cause}` })
+          return null
         } finally {
           setBatchBusy(false)
         }
@@ -636,7 +795,7 @@ ${lines}${hint}
 
       const exportCsv = useCallback(() => {
         if (batch.rows.length === 0) return
-        const header = ['nct_id', 'model_label', 'model_name', 'confidence', 'route', 'top3', 'conditions', 'human_label', 'human_note', 'reviewed_at']
+        const header = ['nct_id', 'model_label', 'model_name', 'confidence', 'route', 'top3', 'conditions', 'human_label', 'human_note', 'reviewed_at', 'agent_label', 'agent_confidence', 'agent_reason']
         const lines = batch.rows.map((row) => {
           const hit = batch.results[row.nct]
           const values = [
@@ -650,6 +809,9 @@ ${lines}${hint}
             decisions[row.nct]?.label ?? '',
             decisions[row.nct]?.note ?? '',
             decisions[row.nct]?.at ?? '',
+            agentResults[row.nct]?.label ?? '',
+            agentResults[row.nct]?.confidence ?? '',
+            agentResults[row.nct]?.reason ?? '',
           ]
           return values.map((value) => (/[",\n]/.test(String(value)) ? `"${String(value).replaceAll('"', '""')}"` : value)).join(',')
         })
@@ -660,7 +822,7 @@ ${lines}${hint}
         link.download = `ct_lookup_${Date.now()}.csv`
         link.click()
         setTimeout(() => URL.revokeObjectURL(url), 4000)
-      }, [batch])
+      }, [batch, decisions, agentResults])
 
       const studyCard = study ? h('div', { style: S.card },
         h('div', { style: S.cardTitle }, t('studyTitle')),
@@ -811,8 +973,14 @@ ${lines}${hint}
         batch.rows.length > 0 ? h('div', { style: S.row },
           h('button', {
             type: 'button',
-            style: batchBusy ? { ...S.primary, ...S.busy } : S.primary,
-            disabled: batchBusy,
+            style: auto.running ? { ...S.primary, ...S.busy } : S.primary,
+            disabled: auto.running || batchBusy,
+            onClick: runAuto,
+          }, auto.running ? t('autoRunning') : t('autoBtn')),
+          h('button', {
+            type: 'button',
+            style: batchBusy ? { ...S.secondary, ...S.busy } : S.secondary,
+            disabled: batchBusy || auto.running,
             onClick: engine === 'agent' ? runAgentBatch : runModelBatch,
           }, batchBusy
             ? t('batchBusy')
@@ -829,6 +997,28 @@ ${lines}${hint}
           }, `${t('reviewBtn')}（${pending.length}）`) : null) : null,
         batch.rows.length > 0 ? h('div', { style: S.meta },
           `${t('judged')} ${judged} / ${batch.rows.length} · ${t('batchSent')} ${batch.sent} / ${batch.rows.length}`) : null,
+        auto.running || auto.total > 0 ? h('div', { style: { ...S.meta, color: 'var(--dsw-alias-brand-primary)' } },
+          `${auto.done} / ${auto.total} · ${auto.message}`) : null,
+        Object.keys(agentResults).length > 0 ? h('div', { style: { marginTop: '4px' } },
+          h('div', { style: S.cardTitle }, `${t('autoTitle')} · ${Object.keys(agentResults).length}`),
+          h('div', { style: S.list },
+            batch.rows.filter((row) => agentResults[row.nct]).slice(0, 200).map((row) => {
+              const hit = batch.results[row.nct]
+              const answer = agentResults[row.nct]
+              const differs = hit && answer.label && answer.label !== hit.label
+              return h('div', { key: row.nct, style: S.item },
+                h('span', { style: S.mono }, row.nct),
+                h('span', { style: { color: 'var(--dsw-alias-label-secondary)' } }, hit ? `${hit.label} ${pct(hit.confidence)}` : '—'),
+                h('span', {
+                  style: {
+                    color: differs ? 'var(--dsw-alias-state-warn-primary)' : 'var(--dsw-alias-label-primary)',
+                    fontWeight: differs ? 600 : 400,
+                  },
+                }, `→ ${answer.label ?? '—'}${differs ? ' *' : ''}`),
+                h('span', {
+                  style: { ...S.meta, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' },
+                }, answer.reason ?? ''))
+            }))) : null,
         judged > 0 ? h('div', { style: S.row },
           h('span', { style: { ...S.meta, color: 'var(--dsw-alias-label-tertiary)' } }, `${t('routeAuto')} ${routeCounts.auto}`),
           h('span', { style: { ...S.meta, color: 'var(--dsw-alias-state-warn-primary)' } }, `${t('routeReview')} ${routeCounts.review}`),

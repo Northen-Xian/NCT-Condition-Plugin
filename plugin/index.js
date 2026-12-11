@@ -349,6 +349,30 @@ export function apply(ctx, config) {
     },
   }))
 
+  disposers.push(ctx.webServer.register({
+    kind: 'exact',
+    path: '/ct-lookup/file',
+    handler: async (req, res) => {
+      if (rejected(req, res)) return
+      let name = ''
+      try {
+        name = new URL(req.url ?? '/', 'http://127.0.0.1').searchParams.get('name')?.trim() ?? ''
+      } catch {
+        name = ''
+      }
+      if (!/^[A-Za-z0-9._-]{1,80}$/.test(name)) {
+        sendJson(res, 400, { ok: false, error: '非法文件名' })
+        return
+      }
+      try {
+        const raw = await readFile(path.join(answerDir, name), 'utf8')
+        sendJson(res, 200, { ok: true, data: JSON.parse(raw) })
+      } catch {
+        sendJson(res, 200, { ok: true, data: null })
+      }
+    },
+  }))
+
   ctx.effect(() => () => {
     for (const dispose of disposers) {
       try {

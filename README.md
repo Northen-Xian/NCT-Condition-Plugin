@@ -116,6 +116,8 @@ config:
 - 批量：选择 CSV（需 `Nct` 列，可选 `brief_title`/`conditions`/`Interventions_treatment`/`primary_outcomes_clean`），点 **批量查阅**；
   模型引擎会做**三档路由**并写进导出 CSV 的 `route` 列：
   `review`（置信度 < 0.8，进人工复核）、`audit`（高置信度里稳定抽 4%，用来估计错误率）、`auto`（其余自动采纳）；
+- **一键全自动校正**：点 **全自动校正**，模型跑全量后自动把 `review`+`audit` 分批（每批 25 条）交给智能体，
+  全部跑完一次性列出 `模型 → 智能体` 结果（不一致标 `*`），导出 CSV 带 `agent_label / agent_confidence / agent_reason`；
 - 模型引擎可 **导出结果 CSV**。
 
 样例名单见 `examples/sample_batch.csv`。
