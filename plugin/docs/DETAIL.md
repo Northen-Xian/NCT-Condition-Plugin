@@ -61,12 +61,12 @@ Enter 等同「查阅」（按当前引擎）。
 - 标题显示 `人工 N · 智能体 M`；
 - 列表逐条显示 `NCT · 模型类别 → 最终类别（人工优先，其次智能体）· 来源`，不一致的用 `*` 高亮；
 - 人工复核和智能体校正都存浏览器本地，刷新、切走再回来的结果都在；
-- 两个出口：
-  - **导出结果 CSV**：浏览器下载；
-  - **保存到文件**：Host 直接写到插件目录的 `results/results_<时间>.csv`，面板上显示完整路径，可以直接用 Excel 打开。
+- **导出结果 CSV**：浏览器下载；类别列输出**中文名称**（如 `肿瘤`），不带代码；
+- **清空后台会话**：解除绑定、删掉插件自己缓存的答案文件和智能体结果；下次查阅会新建会话。
+  旧会话仍留在侧栏（DSH 没给插件删除会话的接口），可以手动忽略或删。
 
-导出列：`nct_id, model_label, model_name, confidence, route, final_label, top3, conditions, human_label, human_note, reviewed_at, agent_label, agent_confidence, agent_reason`。
-`final_label` 就是"人工优先、其次智能体、最后模型"的合成结果。
+导出列：`nct_id, model_class, confidence, route, final_class, top3, conditions, human_class, human_note, reviewed_at, agent_class, agent_confidence, agent_reason`。
+类别列都是名称；`final_class` 是"人工优先、其次智能体、最后模型"的合成结果。
 
 ## 复核
 

@@ -76,7 +76,7 @@ window.__ModuleLoader__.load({
         resultsTitle: '结果',
         sourceHuman: '人工',
         sourceAgent: '智能体',
-        saveFile: '保存到文件',
+        clearBg: '清空后台会话',
         finalLabelCol: '最终',
         agentCol: '智能体',
         differs: '与模型不一致',
@@ -150,7 +150,7 @@ window.__ModuleLoader__.load({
         resultsTitle: 'Results',
         sourceHuman: 'Human',
         sourceAgent: 'Agent',
-        saveFile: 'Save to file',
+        clearBg: 'Clear background session',
         finalLabelCol: 'Final',
         agentCol: 'Agent',
         differs: 'differs from model',
@@ -383,7 +383,6 @@ window.__ModuleLoader__.load({
           return {}
         }
       })
-      const [savedPath, setSavedPath] = useState('')
       const [auto, setAuto] = useState({ running: false, done: 0, total: 0, message: '' })
       const answerDirRef = useRef('')
       const fileRef = useRef(null)
@@ -813,7 +812,8 @@ ${blocks}`
 
       const buildCsv = useCallback(() => {
         if (batch.rows.length === 0) return ''
-        const header = ['nct_id', 'model_label', 'model_name', 'confidence', 'route', 'final_label', 'top3', 'conditions', 'human_label', 'human_note', 'reviewed_at', 'agent_label', 'agent_confidence', 'agent_reason']
+        const nameOf = (code) => (code ? (CLASS_NAME[code] ?? code) : '')
+        const header = ['nct_id', 'model_class', 'confidence', 'route', 'final_class', 'top3', 'conditions', 'human_class', 'human_note', 'reviewed_at', 'agent_class', 'agent_confidence', 'agent_reason']
         const lines = batch.rows.map((row) => {
           const hit = batch.results[row.nct]
           const human = decisions[row.nct]?.label ?? ''
@@ -821,17 +821,16 @@ ${blocks}`
           const final = human || agent || hit?.label || ''
           const values = [
             row.nct,
-            hit?.label ?? '',
-            hit?.name ?? '',
+            nameOf(hit?.label),
             typeof hit?.confidence === 'number' ? hit.confidence.toFixed(6) : '',
             routeOf(row.nct, hit),
-            final,
-            (hit?.top3 ?? []).map((item) => `${item.code}:${item.prob.toFixed(4)}`).join(';'),
+            nameOf(final),
+            (hit?.top3 ?? []).map((item) => `${nameOf(item.code)}:${item.prob.toFixed(4)}`).join(';'),
             row.conditions,
-            human,
+            nameOf(human),
             decisions[row.nct]?.note ?? '',
             decisions[row.nct]?.at ?? '',
-            agent,
+            nameOf(agent),
             agentResults[row.nct]?.confidence ?? '',
             agentResults[row.nct]?.reason ?? '',
           ]
@@ -852,24 +851,32 @@ ${blocks}`
         setTimeout(() => URL.revokeObjectURL(url), 4000)
       }, [buildCsv])
 
-      /** 直接把结果写成磁盘文件，路径显示在面板上，不依赖浏览器下载。 */
-      const saveResults = useCallback(async () => {
-        const csv = buildCsv()
-        if (!csv) return
-        setSavedPath('保存中…')
+      // 清空后台会话：解除绑定并删掉插件自己存的答案文件；下一次查阅会新建会话。
+      const clearBackground = useCallback(async () => {
+        const previous = bgRef.current || bgId
+        bgRef.current = ''
+        setBgId('')
+        setAgentResults({})
         try {
-          const response = await fetch(`${ROUTE}/save-results`, {
-            method: 'POST',
-            headers: { 'content-type': 'application/json' },
-            body: JSON.stringify({ csv }),
-          })
-          const payload = await response.json()
-          if (!payload.ok) throw new Error(payload.error || `HTTP ${response.status}`)
-          setSavedPath(payload.data.path)
-        } catch (cause) {
-          setSavedPath(`${t('failed')}${cause?.message ?? cause}`)
+          if (typeof localStorage !== 'undefined') {
+            localStorage.removeItem(BG_KEY)
+            localStorage.removeItem('ct-lookup-agent-results')
+          }
+        } catch {
+          /* 忽略 */
         }
-      }, [buildCsv])
+        try {
+          await fetch(`${ROUTE}/clear-answers`, { method: 'POST' })
+        } catch {
+          /* 清不掉答案文件不影响解绑 */
+        }
+        setBatchStatus({
+          kind: 'ok',
+          text: previous
+            ? '已清空后台会话：绑定已解除，答案文件已删除，下次查阅会新建会话。旧会话仍在侧栏，可手动忽略。'
+            : '没有后台会话可清空。',
+        })
+      }, [bgId])
 
       const studyCard = study ? h('div', { style: S.card },
         h('div', { style: S.cardTitle }, t('studyTitle')),
@@ -1042,7 +1049,7 @@ ${blocks}`
             ? t('batchBusy')
             : (engine === 'agent' && batch.sent > 0 ? t('runBatchNext') : t('runBatch'))),
           h('button', { type: 'button', style: S.secondary, onClick: exportCsv, disabled: batch.rows.length === 0 }, t('exportCsv')),
-          h('button', { type: 'button', style: S.secondary, onClick: saveResults, disabled: batch.rows.length === 0 }, t('saveFile')),
+          h('button', { type: 'button', style: S.secondary, onClick: clearBackground }, t('clearBg')),
           judged > 0 ? h('button', {
             type: 'button',
             style: S.secondary,
@@ -1078,7 +1085,7 @@ ${blocks}`
                 }, `→ ${final}${differs ? ' *' : ''}`),
                 h('span', { style: S.meta }, source))
             })),
-          savedPath ? h('div', { style: { ...S.meta, marginTop: '4px', wordBreak: 'break-all' } }, savedPath) : null) : null,
+          ) : null,
         judged > 0 ? h('div', { style: S.row },
           h('span', { style: { ...S.meta, color: 'var(--dsw-alias-label-tertiary)' } }, `${t('routeAuto')} ${routeCounts.auto}`),
           h('span', { style: { ...S.meta, color: 'var(--dsw-alias-state-warn-primary)' } }, `${t('routeReview')} ${routeCounts.review}`),

@@ -7,7 +7,7 @@
  * 浏览器不能跨域读 ClinicalTrials.gov，也不能起 Python；都由 Host 代劳。
  */
 import { execFile } from 'node:child_process'
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -313,9 +313,7 @@ export function apply(ctx, config) {
   }))
 
   const answerDir = path.join(HERE, 'answers')
-  const resultsDir = path.join(HERE, 'results')
   mkdir(answerDir, { recursive: true }).catch(() => {})
-  mkdir(resultsDir, { recursive: true }).catch(() => {})
 
   disposers.push(ctx.webServer.register({
     kind: 'exact',
@@ -377,7 +375,7 @@ export function apply(ctx, config) {
 
   disposers.push(ctx.webServer.register({
     kind: 'exact',
-    path: '/ct-lookup/save-results',
+    path: '/ct-lookup/clear-answers',
     handler: async (req, res) => {
       if (rejected(req, res)) return
       if (req.method !== 'POST') {
@@ -385,25 +383,21 @@ export function apply(ctx, config) {
         res.end()
         return
       }
-      let payload
       try {
-        payload = JSON.parse(await readBody(req, 32 * 1024 * 1024))
+        const entries = await readdir(answerDir)
+        let removed = 0
+        for (const entry of entries) {
+          if (!entry.endsWith('.json')) continue
+          try {
+            await rm(path.join(answerDir, entry), { force: true })
+            removed += 1
+          } catch {
+            /* 单个文件失败不影响其余 */
+          }
+        }
+        sendJson(res, 200, { ok: true, data: { removed } })
       } catch (error) {
-        sendJson(res, 400, { ok: false, error: `请求体不是合法 JSON：${error?.message ?? error}` })
-        return
-      }
-      const csv = typeof payload?.csv === 'string' ? payload.csv : ''
-      if (csv.length === 0) {
-        sendJson(res, 400, { ok: false, error: 'csv 为空' })
-        return
-      }
-      const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19)
-      const file = path.join(resultsDir, `results_${stamp}.csv`)
-      try {
-        await writeFile(file, csv, 'utf8')
-        sendJson(res, 200, { ok: true, data: { path: file } })
-      } catch (error) {
-        sendJson(res, 500, { ok: false, error: `写文件失败：${error?.message ?? error}` })
+        sendJson(res, 500, { ok: false, error: `清理失败：${error?.message ?? error}` })
       }
     },
   }))
