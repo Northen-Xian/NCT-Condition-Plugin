@@ -3,7 +3,7 @@
  *
  * 只认 NCT 号。单条和批量两种用法，判断引擎二选一：本地模型 / 智能体。
  *   单条：输入 NCT → 取官方登记 → 模型给类别，或让智能体看页面；也可直接开页面。
- *   批量：选一个名单 CSV（如 examples/sample_batch.csv）→ 模型整批评分 / 智能体分批看。
+ *   批量：选一个名单 CSV（如 examples/sample_batch.csv）→ 模型整批评分 + 三档路由 / 智能体分批看。
  *
  * 面板只做展示与转发：取数走 Host 路由，判断走模型或智能体。
  */
@@ -48,7 +48,9 @@ window.__ModuleLoader__.load({
         modelTitle: '模型输出',
         confidence: '置信度',
         top3: '候选',
-        sent: '已发给智能体，回答在对话里。',
+        sent: '已发到后台查阅会话，当前对话不受影响。',
+        sentBg: '已发到后台会话「临床试验查阅」，结果在那里。',
+        bgHint: '智能体查阅走后台会话，不会出现在当前对话里。',
         noSession: '当前会话还没准备好。',
         badNct: '只支持 NCT 号，例如 NCT04769414。',
         failed: '失败：',
@@ -62,8 +64,13 @@ window.__ModuleLoader__.load({
         batchSent: '已发',
         judged: '已评分',
         exportCsv: '导出结果 CSV',
+        routeAuto: '自动',
+        routeReview: '待复核',
+        routeAudit: '抽检',
+        routeHint: '低于 0.8 自动进复核；高置信度里按 4% 随机抽检。',
+        lowConfHint: '置信度低于 0.8，建议人工复核。',
         clear: '清空',
-        hint: '单条和批量都按上面选定的引擎处理。',
+        hint: '智能体查阅走后台会话，不会出现在当前对话里。',
         batchHint: 'CSV 需要 Nct 列；有 brief_title / conditions / Interventions_treatment / primary_outcomes_clean 更好。',
         trunc: '表格只显示前 200 行，导出含全部',
       },
@@ -105,8 +112,13 @@ window.__ModuleLoader__.load({
         batchSent: 'sent',
         judged: 'scored',
         exportCsv: 'Export CSV',
+        routeAuto: 'auto',
+        routeReview: 'review',
+        routeAudit: 'audit',
+        routeHint: 'Below 0.8 goes to review; 4% of the high-confidence rows are sampled for audit.',
+        lowConfHint: 'Confidence below 0.8 — a human should review this one.',
         clear: 'Clear',
-        hint: 'Single and batch both use the engine selected above.',
+        hint: 'Agent lookups run in a background session; the current conversation stays clean.',
         batchHint: 'The CSV needs an Nct column; brief_title / conditions / Interventions_treatment / primary_outcomes_clean are used when present.',
         trunc: 'Showing the first 200 rows; export has all',
       },
@@ -175,6 +187,31 @@ window.__ModuleLoader__.load({
     h('line', { x1: 10.4, y1: 10.4, x2: 14, y2: 14, stroke: 'currentColor', strokeWidth: 1.6, strokeLinecap: 'round' }))
 
     const NCT = /^NCT\d{8}$/i
+    const BG_KEY = 'ct-lookup-bg-session'
+    const CONF_THRESHOLD = 0.8
+    const AUDIT_RATE = 0.04
+
+    /** 稳定的哈希抽样：同一份名单每次抽到同一批，便于复核和复现。 */
+    const stableHash = (value) => {
+      let hash = 2166136261
+      for (let i = 0; i < value.length; i += 1) {
+        hash ^= value.charCodeAt(i)
+        hash = Math.imul(hash, 16777619)
+      }
+      return (hash >>> 0) / 4294967296
+    }
+
+    /**
+     * 全自动三档路由：
+     *   review —— 模型置信度低于阈值，必须人工复核；
+     *   audit  —— 置信度高，但被稳定哈希抽中，做随机抽检；
+     *   auto   —— 直接采纳。
+     */
+    const routeOf = (nct, hit) => {
+      if (!hit) return 'pending'
+      if (typeof hit.confidence === 'number' && hit.confidence < CONF_THRESHOLD) return 'review'
+      return stableHash(nct) < AUDIT_RATE ? 'audit' : 'auto'
+    }
     const isNct = (value) => NCT.test(value.trim())
     const studyUrl = (nct) => `https://clinicaltrials.gov/study/${nct.toUpperCase()}`
     const pct = (value) => (typeof value === 'number' ? `${(value * 100).toFixed(1)}%` : '—')
@@ -255,6 +292,41 @@ window.__ModuleLoader__.load({
       const [batchBusy, setBatchBusy] = useState(false)
       const [batchStatus, setBatchStatus] = useState(null)
       const fileRef = useRef(null)
+      const bgRef = useRef(null)
+
+      /** 把请求发到一个专用后台会话：当前对话里不会出现任何消息。 */
+      const sendToBackground = useCallback(async (text) => {
+        const sessions = ctxRef?.sessions
+        if (!sessions || typeof sessions.create !== 'function') throw new Error(t('noSession'))
+        const deliver = (id) => sessions.using(id, { source: 'controllerOperation' }, async (ref) => {
+          const binding = await ref.ready
+          return binding.session.prompt([{ type: 'text', text }], 'queue')
+        })
+        let id = bgRef.current || (typeof localStorage !== 'undefined' ? localStorage.getItem(BG_KEY) : null)
+        if (id) {
+          try {
+            return await deliver(id)
+          } catch {
+            /* 后台会话可能已被删除，下面重建 */
+          }
+        }
+        id = await sessions.create({})
+        bgRef.current = id
+        try {
+          if (typeof localStorage !== 'undefined') localStorage.setItem(BG_KEY, id)
+        } catch {
+          /* 存不了就只在本次生效 */
+        }
+        try {
+          await sessions.using(id, { source: 'controllerOperation' }, async (ref) => {
+            const binding = await ref.ready
+            await binding.session.rename('临床试验查阅（后台）')
+          })
+        } catch {
+          /* 改名失败不影响发送 */
+        }
+        return deliver(id)
+      }, [])
 
       const loadStudy = useCallback(async (value) => {
         setLoadingStudy(true)
@@ -312,11 +384,6 @@ window.__ModuleLoader__.load({
           setStatus({ kind: 'err', text: t('badNct') })
           return
         }
-        const session = ctxRef?.sessions?.binding(sessionId)?.session
-        if (!session || typeof session.prompt !== 'function') {
-          setStatus({ kind: 'err', text: t('noSession') })
-          return
-        }
         setSending(true)
         setStatus(null)
         try {
@@ -330,10 +397,10 @@ window.__ModuleLoader__.load({
               `摘要：${(data.summary || '').slice(0, 400) || '—'}`,
             ].join('\n')
             : ''
-          const text = `请查阅 ClinicalTrials.gov 上 ${id} 这个试验，判断它的主要研究疾病属于 24 个疾病大类中的哪一类。\n\n${block}\n\n请先给类别代码和中文名，再说明依据（引用具体 MeSH 词或摘要原句）和把握度（高/中/低）；证据不足就给「两可」并说明缺什么。`
-          const result = await session.prompt([{ type: 'text', text }], 'queue')
+          const text = `请查阅 ClinicalTrials.gov 上 ${id} 这个试验，判断它的主要研究疾病属于 24 个疾病大类中的哪一类。\n\n${block}\n\n请先给类别中文名和代码，再说明依据（引用具体 MeSH 词或摘要原句）和把握度（高/中/低）；证据不足就给「两可」并说明缺什么。`
+          const result = await sendToBackground(text)
           if (result && result.ok === false) throw new Error(result.error?.message ?? 'prompt rejected')
-          setStatus({ kind: 'ok', text: t('sent') })
+          setStatus({ kind: 'ok', text: t('sentBg') })
         } catch (cause) {
           setStatus({ kind: 'err', text: `${t('failed')}${cause?.message ?? String(cause)}` })
         } finally {
@@ -431,11 +498,6 @@ window.__ModuleLoader__.load({
 
       const runAgentBatch = useCallback(async () => {
         if (batch.rows.length === 0) return
-        const session = ctxRef?.sessions?.binding(sessionId)?.session
-        if (!session || typeof session.prompt !== 'function') {
-          setBatchStatus({ kind: 'err', text: t('noSession') })
-          return
-        }
         const next = batch.rows.slice(batch.sent, batch.sent + AGENT_BATCH)
         if (next.length === 0) {
           setBatchStatus({ kind: 'ok', text: '全部已发完' })
@@ -445,11 +507,11 @@ window.__ModuleLoader__.load({
         setBatchStatus(null)
         try {
           const list = next.map((row) => `- ${row.nct}${row.conditions ? `（${row.conditions}）` : ''}`).join('\n')
-          const text = `请逐个查阅 ClinicalTrials.gov 上这些试验，判断每个试验的主要研究疾病属于 24 个疾病大类中的哪一类。先给 NCT，再给类别代码+中文名，每条一行，附一句依据和把握度（高/中/低）：\n${list}`
-          const result = await session.prompt([{ type: 'text', text }], 'queue')
+          const text = `请逐个查阅 ClinicalTrials.gov 上这些试验，判断每个试验的主要研究疾病属于 24 个疾病大类中的哪一类。先给 NCT，再给类别中文名+代码，每条一行，附一句依据和把握度（高/中/低）：\n${list}`
+          const result = await sendToBackground(text)
           if (result && result.ok === false) throw new Error(result.error?.message ?? 'prompt rejected')
           setBatch({ ...batch, sent: batch.sent + next.length })
-          setBatchStatus({ kind: 'ok', text: `${t('batchSent')} ${batch.sent + next.length} / ${batch.rows.length}` })
+          setBatchStatus({ kind: 'ok', text: `${t('batchSent')} ${batch.sent + next.length} / ${batch.rows.length}（后台会话）` })
         } catch (cause) {
           setBatchStatus({ kind: 'err', text: `${t('failed')}${cause?.message ?? cause}` })
         } finally {
@@ -459,7 +521,7 @@ window.__ModuleLoader__.load({
 
       const exportCsv = useCallback(() => {
         if (batch.rows.length === 0) return
-        const header = ['nct_id', 'model_label', 'model_name', 'confidence', 'top3', 'conditions']
+        const header = ['nct_id', 'model_label', 'model_name', 'confidence', 'route', 'top3', 'conditions']
         const lines = batch.rows.map((row) => {
           const hit = batch.results[row.nct]
           const values = [
@@ -467,6 +529,7 @@ window.__ModuleLoader__.load({
             hit?.label ?? '',
             hit?.name ?? '',
             typeof hit?.confidence === 'number' ? hit.confidence.toFixed(6) : '',
+            routeOf(row.nct, hit),
             (hit?.top3 ?? []).map((item) => `${item.code}:${item.prob.toFixed(4)}`).join(';'),
             row.conditions,
           ]
@@ -507,10 +570,28 @@ window.__ModuleLoader__.load({
                 : 'var(--dsw-alias-state-success-primary)',
             },
           })),
-        h('div', { style: S.meta }, `${t('top3')}: ` + (model.top3 ?? []).map((item) => `${item.code} ${pct(item.prob)}`).join(' · '))) : null
+        h('div', { style: S.meta }, `${t('top3')}: ` + (model.top3 ?? []).map((item) => `${item.code} ${pct(item.prob)}`).join(' · ')),
+        typeof model.confidence === 'number' && model.confidence < CONF_THRESHOLD
+          ? h('div', { style: { color: 'var(--dsw-alias-state-warn-primary)', fontSize: '11.5px', marginTop: '4px' } }, t('lowConfHint'))
+          : null) : null
 
       const judged = Object.keys(batch.results).length
       const batchRows = useMemo(() => batch.rows.slice(0, 200), [batch.rows])
+      const routeCounts = useMemo(() => {
+        const counts = { auto: 0, review: 0, audit: 0, pending: 0 }
+        for (const row of batch.rows) counts[routeOf(row.nct, batch.results[row.nct])] += 1
+        return counts
+      }, [batch.rows, batch.results])
+
+      const routeBadge = (route) => {
+        const color = route === 'review'
+          ? 'var(--dsw-alias-state-warn-primary)'
+          : route === 'audit'
+            ? 'var(--dsw-alias-brand-primary)'
+            : 'var(--dsw-alias-label-tertiary)'
+        const label = route === 'review' ? t('routeReview') : route === 'audit' ? t('routeAudit') : route === 'auto' ? t('routeAuto') : '—'
+        return h('span', { style: { ...S.meta, color, minWidth: '44px' } }, label)
+      }
 
       const batchCard = h('div', null,
         h('div', { style: S.row },
@@ -534,6 +615,11 @@ window.__ModuleLoader__.load({
           h('button', { type: 'button', style: S.secondary, onClick: exportCsv, disabled: judged === 0 }, t('exportCsv'))) : null,
         batch.rows.length > 0 ? h('div', { style: S.meta },
           `${t('judged')} ${judged} / ${batch.rows.length} · ${t('batchSent')} ${batch.sent} / ${batch.rows.length}`) : null,
+        judged > 0 ? h('div', { style: S.row },
+          h('span', { style: { ...S.meta, color: 'var(--dsw-alias-label-tertiary)' } }, `${t('routeAuto')} ${routeCounts.auto}`),
+          h('span', { style: { ...S.meta, color: 'var(--dsw-alias-state-warn-primary)' } }, `${t('routeReview')} ${routeCounts.review}`),
+          h('span', { style: { ...S.meta, color: 'var(--dsw-alias-brand-primary)' } }, `${t('routeAudit')} ${routeCounts.audit}`)) : null,
+        judged > 0 ? h('div', { style: S.hint }, t('routeHint')) : null,
         batchStatus ? h('div', { style: batchStatus.kind === 'ok' ? S.ok : S.err }, batchStatus.text) : null,
         batch.rows.length > 0 ? h('div', { style: S.list },
           batchRows.map((row) => {
@@ -541,6 +627,7 @@ window.__ModuleLoader__.load({
             return h('div', { key: row.nct, style: S.item },
               h('span', { style: S.mono }, row.nct),
               h('span', { style: { color: 'var(--dsw-alias-label-secondary)' } }, hit ? `${hit.label} ${pct(hit.confidence)}` : '—'),
+              routeBadge(routeOf(row.nct, hit)),
               h('span', {
                 style: { color: 'var(--dsw-alias-label-tertiary)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' },
               }, row.conditions || row.title || ''))
@@ -579,6 +666,7 @@ window.__ModuleLoader__.load({
             onClick: engine === 'agent' ? askAgent : runModel,
           }, predicting ? t('modelBusy') : (sending ? t('agentBusy') : t('lookup'))),
           h('button', { type: 'button', style: S.secondary, onClick: openPage }, t('openPage'))),
+        engine === 'agent' ? h('div', { style: S.hint }, t('bgHint')) : null,
         loadingStudy ? h('div', { style: S.meta }, t('loadingStudy')) : null,
         status ? h('div', { style: status.kind === 'ok' ? S.ok : S.err }, status.text) : null,
         studyCard,

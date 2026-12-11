@@ -1,9 +1,9 @@
 {
   "name": "@local/clinical-trial-lookup",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "private": true,
   "type": "module",
-  "description": "NCT-only review panel: local model, agent page reading, or open the page yourself; single and batch.",
+  "description": "NCT-only review panel: local model with three-way routing (auto/review/audit), agent second opinion, or open the page yourself.",
   "license": "MIT",
   "exports": {
     ".": "./index.js",

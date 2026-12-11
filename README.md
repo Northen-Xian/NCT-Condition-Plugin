@@ -114,6 +114,8 @@ config:
 - 会话标题栏 **「查阅」** 按钮，或右侧栏 **+** → **临床试验查阅**；
 - 单条：输入 `NCT04769414`，选 **模型** 或 **智能体**，点 **查阅**；
 - 批量：选择 CSV（需 `Nct` 列，可选 `brief_title`/`conditions`/`Interventions_treatment`/`primary_outcomes_clean`），点 **批量查阅**；
+  模型引擎会做**三档路由**并写进导出 CSV 的 `route` 列：
+  `review`（置信度 < 0.8，进人工复核）、`audit`（高置信度里稳定抽 4%，用来估计错误率）、`auto`（其余自动采纳）；
 - 模型引擎可 **导出结果 CSV**。
 
 样例名单见 `examples/sample_batch.csv`。
