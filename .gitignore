@@ -5,6 +5,7 @@ __pycache__/
 .DS_Store
 out/
 plugin/cordis.patch.yml
+plugin/answers/
 
 # 模型权重走 Release 附件，不进 Git
 model/*.safetensors

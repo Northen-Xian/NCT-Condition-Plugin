@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "Clinical trial lookup",
-    "description": "A review bench in the right sidebar for NCT ids. Batch runs the local v2 model and routes every row: confidence below 0.8 to human review, a 4% audit sample of the rest, and auto-accept for the remainder. Single cases can ask the agent for a second opinion or open ClinicalTrials.gov.",
+    "description": "Look up clinical trials by NCT id. Batch has two modes: model-only (local v2 model + four-way routing) or automated (model first, then unclassified / low-confidence / audit rows go to parallel subagents for a label plus focus and evidence); batch has no manual review and results are exported directly. Single cases can ask an agent for a second opinion or open ClinicalTrials.gov.",
     "detail": "docs/DETAIL.md"
   }
 }

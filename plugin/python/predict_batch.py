@@ -3,11 +3,17 @@
 """批量推理：一次加载模型，判完整张表。
 
 输入 JSON：{"items": [{"title","conditions","interventions","outcomes"}, ...]}
-输出 JSON：{"predictions": [{"label","name","confidence","top3":[...]}], "device", "elapsed_ms"}
+输出 JSON：
+    {"predictions": [{"label","name","confidence","top3","p_other","scope"}, ...],
+     "device", "elapsed_ms"}
+
+`p_other` / `scope` 来自 `run_dir/abstain_head.json`；文件不存在时退化为旧行为
+（scope 恒为 "in"、p_other 为 null）。
 """
 
 import argparse
 import json
+import math
 import os
 import sys
 import time
@@ -60,6 +66,31 @@ def build_text(record):
     return " [SEP] ".join(parts)
 
 
+def load_head(run_dir: Path):
+    path = run_dir / "abstain_head.json"
+    if not path.exists():
+        print(f"[batch] 未找到 {path}，跳过无法归类判断", file=sys.stderr)
+        return None
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        return {
+            "mean": np.asarray(data["mean"], dtype=np.float64),
+            "std": np.asarray(data["std"], dtype=np.float64),
+            "coef": np.asarray(data["coef"], dtype=np.float64),
+            "intercept": float(data["intercept"]),
+            "threshold": float(data["threshold"]),
+        }
+    except Exception as error:  # noqa: BLE001
+        print(f"[batch] abstain_head.json 读取失败：{error}", file=sys.stderr)
+        return None
+
+
+def other_probs(head, cls_matrix):
+    z = (cls_matrix.astype(np.float64) - head["mean"]) / head["std"]
+    logits = z @ head["coef"] + head["intercept"]
+    return 1.0 / (1.0 + np.exp(-np.clip(logits, -30, 30)))
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--in", dest="input_path", required=True)
@@ -90,25 +121,35 @@ def main() -> int:
     model = AutoModelForSequenceClassification.from_pretrained(str(model_dir)).to(device)
     model.eval()
     labels = {int(k): v for k, v in json.loads(label_json.read_text(encoding="utf-8"))["id2label"].items()}
+    head = load_head(run_dir)
 
     predictions = []
     for start in range(0, len(items), BATCH):
         chunk = items[start:start + BATCH]
         texts = [build_text(item) for item in chunk]
         encoded = tokenizer(texts, padding=True, truncation=True, max_length=MAX_LEN, return_tensors="pt").to(device)
-        probs = torch.softmax(model(**encoded).logits, dim=-1).float().cpu().numpy()
-        for row in probs:
+        output = model(**encoded, output_hidden_states=True)
+        probs = torch.softmax(output.logits, dim=-1).float().cpu().numpy()
+        cls_matrix = output.hidden_states[-1][:, 0, :].float().cpu().numpy()
+        p_others = other_probs(head, cls_matrix) if head is not None else None
+        for row_index, row in enumerate(probs):
             order = np.argsort(-row)[:3]
             top3 = [
                 {"code": labels[int(i)], "name": CLASS_NAMES.get(labels[int(i)], ""), "prob": float(row[i])}
                 for i in order
             ]
-            predictions.append({"label": top3[0]["code"], "name": top3[0]["name"],
-                                "confidence": top3[0]["prob"], "top3": top3})
+            p_other = float(p_others[row_index]) if p_others is not None else None
+            predictions.append({
+                "label": top3[0]["code"], "name": top3[0]["name"],
+                "confidence": top3[0]["prob"], "top3": top3,
+                "p_other": p_other,
+                "scope": "out" if (head is not None and p_other >= head["threshold"]) else "in",
+            })
 
     result = {"predictions": predictions, "device": str(device), "elapsed_ms": int((time.time() - started) * 1000)}
     Path(args.output_path).write_text(json.dumps(result, ensure_ascii=False), encoding="utf-8")
-    print(f"[batch] {len(predictions)} items on {device} in {result['elapsed_ms']} ms", file=sys.stderr)
+    flagged = sum(1 for item in predictions if item["scope"] == "out")
+    print(f"[batch] {len(predictions)} items on {device} in {result['elapsed_ms']} ms, scope=out {flagged}", file=sys.stderr)
     return 0
 
 

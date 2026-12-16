@@ -1,15 +1,22 @@
 #!/usr/bin/env python
 # -*- coding: utf-8 -*-
-"""单条推理：给 Host 调用，输出类别 + 置信度 + top3。
+"""单条推理：给 Host 调用，输出类别 + 置信度 + top3 + 「是否无法归类」。
 
 输入 JSON 文件：{"title": "...", "conditions": "...", "interventions": "...", "outcomes": "..."}
-输出 JSON 文件：{"label": "C04", "name": "肿瘤", "confidence": 0.98,
-                "top3": [{"code": "C04", "name": "肿瘤", "prob": 0.98}, ...],
-                "device": "cuda", "elapsed_ms": 1234}
+输出 JSON 文件：
+    {"label": "C04", "name": "肿瘤", "confidence": 0.98,
+     "top3": [{"code": "C04", "name": "肿瘤", "prob": 0.98}, ...],
+     "p_other": 0.07,          # 不属于 24 类疾病体系的概率（线性头）
+     "scope": "in",            # in = 在体系内；out = 可能不属于（未分类）
+     "device": "cuda", "elapsed_ms": 1234}
+
+`p_other` / `scope` 来自 `run_dir/abstain_head.json`（冻结 [CLS] + 逻辑回归）。
+该文件不存在时退化为旧行为：scope 恒为 "in"、p_other 为 null。
 """
 
 import argparse
 import json
+import math
 import os
 import sys
 import time
@@ -85,6 +92,36 @@ def load_names(run_dir: Path):
     return names
 
 
+def load_head(run_dir: Path):
+    """「是否无法归类」线性头；缺文件就返回 None（退化为旧行为）。"""
+    path = run_dir / "abstain_head.json"
+    if not path.exists():
+        print(f"[predict] 未找到 {path}，跳过无法归类判断", file=sys.stderr)
+        return None
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        return {
+            "mean": np.asarray(data["mean"], dtype=np.float64),
+            "std": np.asarray(data["std"], dtype=np.float64),
+            "coef": np.asarray(data["coef"], dtype=np.float64),
+            "intercept": float(data["intercept"]),
+            "threshold": float(data["threshold"]),
+        }
+    except Exception as error:  # noqa: BLE001
+        print(f"[predict] abstain_head.json 读取失败：{error}", file=sys.stderr)
+        return None
+
+
+def other_prob(head, cls_vector) -> float:
+    z = (cls_vector - head["mean"]) / head["std"]
+    logit = float(z @ head["coef"] + head["intercept"])
+    if logit >= 20:
+        return 1.0
+    if logit <= -20:
+        return 0.0
+    return 1.0 / (1.0 + math.exp(-logit))
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--in", dest="input_path", required=True)
@@ -117,26 +154,37 @@ def main() -> int:
 
     labels = {int(k): v for k, v in json.loads(label_json.read_text(encoding="utf-8"))["id2label"].items()}
     names = load_names(run_dir)
+    head = load_head(run_dir)
 
     with torch.no_grad():
         encoded = tokenizer([text], padding=True, truncation=True, max_length=MAX_LEN, return_tensors="pt").to(device)
-        probs = torch.softmax(model(**encoded).logits, dim=-1).float().cpu().numpy()[0]
+        output = model(**encoded, output_hidden_states=True)
+        probs = torch.softmax(output.logits, dim=-1).float().cpu().numpy()[0]
+        cls_vector = output.hidden_states[-1][:, 0, :].float().cpu().numpy()[0].astype(np.float64)
 
     order = np.argsort(-probs)[:3]
     top3 = [
         {"code": labels[int(index)], "name": names.get(labels[int(index)], ""), "prob": float(probs[index])}
         for index in order
     ]
+    p_other = other_prob(head, cls_vector) if head is not None else None
+    scope = "out" if (head is not None and p_other >= head["threshold"]) else "in"
     result = {
         "label": top3[0]["code"],
         "name": top3[0]["name"],
         "confidence": top3[0]["prob"],
         "top3": top3,
+        "p_other": p_other,
+        "scope": scope,
         "device": str(device),
         "elapsed_ms": int((time.time() - started) * 1000),
     }
     Path(args.output_path).write_text(json.dumps(result, ensure_ascii=False), encoding="utf-8")
-    print(f"[predict] {result['label']} {result['confidence']:.3f} on {device} in {result['elapsed_ms']} ms", file=sys.stderr)
+    print(
+        f"[predict] {result['label']} {result['confidence']:.3f} scope={scope} "
+        f"p_other={'-' if p_other is None else f'{p_other:.3f}'} on {device} in {result['elapsed_ms']} ms",
+        file=sys.stderr,
+    )
     return 0
 
 
