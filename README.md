@@ -15,7 +15,7 @@ DeepSeek Harness (DSH) 插件 + 微调好的 BiomedBERT 分类器：按 **NCT �
 ```
 plugin/     DSH 插件（面板 + Host 路由 + Python 推理脚本）
 model/      模型目录：权重从 Release 下载；abstain_head.json 随仓库自带
-scripts/    下载模型的脚本
+scripts/    下载模型（fetch_model.py）与一键安装（install.py）
 examples/   批量输入样例与字段整理脚本
 ```
 
@@ -42,6 +42,9 @@ python scripts/fetch_model.py --url <release-asset-url>
 
 脚本把 `config.json / model.safetensors / tokenizer.json / tokenizer_config.json / label_map.json`
 解压到 `model/`。`abstain_head.json` 已在仓库里，不需要下载。
+
+> `model-v2.zip` 就是当前 v2 权重（2026-12-11 上传的 Release 附件）；仓库里的 `model/config.json`、
+> `tokenizer.json`、`tokenizer_config.json`、`label_map.json` 与训练产出的 v2 模型一致。
 
 ### 逐类 F1（测试集）
 
@@ -102,6 +105,30 @@ config:
 - 或按 DSH 的 `install_bundle` 流程安装该目录。
 
 安装后 **重启 DSH**（Host 端要注册取数与推理路由），再刷新页面。
+
+### 3'. 交给 AI 一键部署（可选）
+
+把下面这段直接发给你的 DSH 智能体（它需要能执行命令 / 读写文件），它会把下载、配置、注册一次做完：
+
+```
+请把 https://github.com/Northen-Xian/NCT-Condition-Plugin 部署成我的 DSH 插件：
+1. git clone 到一个本地目录（例如 ~/NCT-Condition-Plugin）；
+2. 找一个装了 torch/transformers/numpy 的 Python（没有就先 pip install -r plugin/python/requirements.txt）；
+3. 用那个 Python 运行 python scripts/install.py（会自动下载模型、生成 plugin/cordis.patch.yml、
+   把 @local/clinical-trial-lookup 登记进当前 DSH profile）；
+4. 完成后告诉我重启 DSH，并说明怎么在面板里打开「临床试验查阅」。
+不要修改我的其它插件和配置；每一步出错就把错误原样告诉我。
+```
+
+`scripts/install.py` 做的事（幂等、可重复运行）：
+
+1. 检查 `model/`，缺文件就调用 `scripts/fetch_model.py` 下载；
+2. 检查 `--python`（默认当前解释器）里的 `torch / transformers / numpy`；
+3. 生成 `plugin/cordis.patch.yml`（自动填 `pythonExe / modelDir / runDir` 绝对路径）；
+4. 在 `~/.dsh/profiles/<profile>/package.json` 里登记依赖 + `dsh.profile.bundles`，
+   并在 `node_modules/@local/` 下建立指向 `plugin/` 的链接（Windows 用 junction，不需要管理员）。
+
+支持 `--dry-run`（只打印不改）、`--profile-dir`、`--python`、`--skip-model`。
 
 ### 4. 使用
 
