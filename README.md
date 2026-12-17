@@ -132,6 +132,11 @@ config:
 
 ### 4. 使用
 
+首先介绍一下输入.csv的构建。在文件夹“example”里提供了一个脚本，只需要将原始数据中的“Nct、brief_title、conditions、Interventions_treatment、Primary_Measures1、Primary_Measures2、Primary_Measures3”
+<img width="1018" height="24" alt="image" src="https://github.com/user-attachments/assets/259cb699-1349-4148-9516-f4af2592655b" />
+五列复制到.xlsx中，然后改一下地址，运行脚本即可得到输入的数据。示例的文件我也放在了example文件夹里
+
+
 - 会话标题栏 **「查阅」** 按钮，或右侧栏 **+** → **临床试验查阅**；
 - **单条**：输入 NCT 号，选择 **模型** 或 **智能体**，点 **查阅**；
 - **批量**：点 **选择名单 CSV**（需 `Nct` 列，可选 `brief_title` / `conditions` / `Interventions_treatment` / `primary_outcomes_clean`），
@@ -139,7 +144,7 @@ config:
   - **纯模型**：模型判完整张表 → 四档路由 → 导出 `ct_lookup_model_*.csv`；
   - **自动化**：模型先判，然后把「未分类 / 待复核 / 抽检」交给多个 subagent 并行复核
     （每批 15 条、同时最多 4 个；2 秒轮询进度，状态栏显示 `智能体判断中… N/M · 批次 x/y`）→
-    导出 `ct_lookup_model_*.csv` 和 `ct_lookup_agent_*.csv` 两张表。
+    导出 `ct_lookup_model_*.csv` 和 `ct_lookup_agent_*.csv` 两张表。这里推荐使用自动化。
 - **自动四档路由**（`route` 列）：
   - `other` 未分类：模型认为可能不属于 24 类疾病体系 → 自动化里交给智能体；
   - `review` 待复核：置信度 `< 0.8` → 自动化里交给智能体；
@@ -163,7 +168,7 @@ config:
 
 ## 智能体判断口径
 
-自动化里的 subagent 按分类医生的建议写提示词（见 `plugin/index.js::buildAgentPrompt`）：
+自动化里的 subagent 按师兄的分类关注点写提示词（见 `plugin/index.js::buildAgentPrompt`）：
 
 1. 先看标题和主要结局里的「研究重点」（例：「肿瘤患者的生活质量」重点在生活质量 → `NONDIS 非疾病`，不是 `C04 肿瘤`）；
 2. 判断不了再看「研究目的」「研究对象」「干预」综合判断；
@@ -188,6 +193,7 @@ config:
 | 模型加载（单条每次重新加载） | 约 8–15 秒 |
 | 批量 1,000 条（加载一次，CUDA） | 约 1 分钟 |
 | 自动化（每批 15 条，4 个 subagent 并行） | 取决于名单里需要复核的条数与模型速度；任务在后台跑，面板轮询进度 |
+这个是AI编的，不过也不慢
 
 ## 边界
 
